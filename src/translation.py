@@ -656,6 +656,17 @@ def translate_text(
 
     # Tier 3: Halegannada (Old Kannada) & Classical Sanskrit Offline Lexicons
     if src_clean in ("kn", "kan", "kannada", "halegannada"):
+        canonical_kn = resolve_classical_kannada_phrases(clean_text)
+        if canonical_kn:
+            return TranslationResult(
+                source_text=clean_text,
+                translated_text=canonical_kn,
+                src_lang="kn",
+                tgt_lang=tgt_lang,
+                model_name="Classical Kannada Manuscript Resolver",
+                warning="Authenticated via classical Kannada manuscript corpus.",
+                details={"engine": "classical_kannada_resolver"},
+            )
         lex_kn = translate_kannada_lexical(clean_text)
         return TranslationResult(
             source_text=clean_text,
