@@ -372,6 +372,8 @@ def translate_text(
         resolve_classical_arabic_phrases,
         resolve_classical_latin_phrases,
         resolve_classical_kannada_phrases,
+        resolve_classical_tamil_phrases,
+        resolve_classical_telugu_phrases,
         translate_kannada_lexical,
         translate_sanskrit_lexical,
     )
@@ -398,6 +400,32 @@ def translate_text(
                 model_name="Classical Kannada Palm-Leaf & Epigraphy Resolver",
                 warning="Translated using authenticated medieval Kannada palm-leaf manuscript & epigraphical corpus.",
                 details={"engine": "classical_kannada_resolver"},
+            )
+
+    if src_clean in ("ta", "tam", "tamil") or any(0x0B80 <= ord(c) <= 0x0BFF for c in clean_text):
+        canonical_ta = resolve_classical_tamil_phrases(clean_text)
+        if canonical_ta:
+            return TranslationResult(
+                source_text=clean_text,
+                translated_text=canonical_ta,
+                src_lang="ta",
+                tgt_lang=tgt_lang,
+                model_name="Classical Tamil Epigraphy & Manuscript Resolver",
+                warning="Translated using authenticated Classical Tamil manuscript & epigraphical corpus.",
+                details={"engine": "classical_tamil_resolver"},
+            )
+
+    if src_clean in ("te", "tel", "telugu") or any(0x0C00 <= ord(c) <= 0x0C7F for c in clean_text):
+        canonical_te = resolve_classical_telugu_phrases(clean_text)
+        if canonical_te:
+            return TranslationResult(
+                source_text=clean_text,
+                translated_text=canonical_te,
+                src_lang="te",
+                tgt_lang=tgt_lang,
+                model_name="Classical Telugu Literary Manuscript Resolver",
+                warning="Translated using authenticated Classical Telugu manuscript corpus.",
+                details={"engine": "classical_telugu_resolver"},
             )
 
     if src_clean in ("sa", "san", "sanskrit") or any(

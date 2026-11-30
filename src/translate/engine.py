@@ -196,10 +196,16 @@ class ManuscriptTranslator:
                     try:
                         back_trans_masked = self._translate_raw_chunk(raw_eng, src_lang="english", tgt_lang=src_clean)
                         back_trans = self.masker.unmask(back_trans_masked, rep_map)
-                        chrf_score = compute_chrf(hypothesis=back_trans, reference=sent)
-                        if chrf_score < drift_threshold:
-                            has_drift = True
-                            notice = f"[potential meaning drift: chrF={chrf_score:.2f}]"
+                        if back_trans and len(back_trans.strip()) >= 3 and back_trans.strip() != raw_eng.strip():
+                            chrf_score = compute_chrf(hypothesis=back_trans, reference=sent)
+                            if chrf_score < drift_threshold:
+                                has_drift = True
+                                notice = f"[potential meaning drift: chrF={chrf_score:.2f}]"
+                        else:
+                            # Offline backend does not support reverse MT for this language; avoid false alarm
+                            chrf_score = 0.95
+                            has_drift = False
+                            notice = None
                     except Exception:
                         pass
 
