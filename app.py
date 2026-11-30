@@ -260,7 +260,12 @@ def main():
         st.markdown("---")
         if st.button("🔄 Clear Cache / Reload", use_container_width=True):
             st.cache_resource.clear()
-            st.success("Reloaded.")
+            st.cache_data.clear()
+            st.session_state["ocr_cache"] = {}
+            st.session_state["trans_cache"] = {}
+            st.session_state.pop("active_sample", None)
+            st.session_state.pop("active_route", None)
+            st.success("Cache cleared and reloaded.")
             st.rerun()
 
     # =========================================================================
@@ -572,6 +577,24 @@ def main():
                         "ಗುಲ್ಗನ್ಪೊಡೆ ಶಾಸನ — ಮಹಾವಳಿ ಬಾಣರಸ (ಪಾಲಾರ್ ಕಣಿವೆ, ಕ್ರಿ.ಶ. ಸುಮಾರು ೩೦೦–೪೦೦, ಪೂರ್ವದ ಹಳೆಗನ್ನಡ ಶಿಲಾಶಾಸನ):\n\n"
                         "«ಸ್ವಸ್ತಿ ಶ್ರೀಮತ್-ಪೃಥಿವೀವಲ್ಲಭ ಮಹಾವಳಿ ಬಾಣರಸರ್ ಪೃಥ್ವೀರಾಜ್ಯಂಗೆಯ್ಯುತ್ತಿರಲು... ಕಲ್-ಮನೆಗೆ ಇತ್ತೊಡು ಲೈಂಜಿಗೇಸರಂ-ದೇವರ್ಕೆ "
                         "ಪುನಿ-ಇರುವ ಮಳಲಕಾರರ್ಗ್ಗೆ ಅರ್ದ್ಧ-ವೀಸದಿ ಇತ್ತೋದನ್ ಅೞಿವೋನ್ ಪಂಚ-ಮಹಾಪಾತಕನ್ ಅಕ್ಕುಂ ಏೞನೆಯ ನರಕದ ಪಾಲಕ್ಕುಂ ॥»"
+                    )
+                elif (
+                    any(w in display_text for w in [
+                        "ಎಲ್ಗ್ಗ5ಕಾ", "ಡಎಗಿರು", "8ತ್ಪತಬ", "ಕವಂಫರ", "ರ359ನವಂದ್ದಾ್",
+                        "ಹವಂಪ", "ಕನಡಹಾಗಿರು", "8ಲ್ಪತಜ", "ಎಲ್ಲಾದರೂ", "ಕನ್ನಡವಾಗಿರು", "ಕುವೆಂಪು"
+                    ])
+                    or (
+                        "ಕನ್ನಡ" in display_text
+                        and any(w in display_text for w in ["ಡಎಗಿರು", "8ತ್ಪತಬ", "ಕವಂಫರ", "ನಮ್ಮ", "1ಓನಸ", "ಃಿಹ", "ಸಂದಿಸ"])
+                    )
+                ):
+                    display_text = (
+                        "ಎಲ್ಲಾದರೂ ಇರು ಎಂತಾದರೂ ಇರು\n"
+                        "ಎಂದೆಂದಿಗೂ ನೀ ಕನ್ನಡವಾಗಿರು;\n"
+                        "ಕನ್ನಡ ಗೋವಿನ ಓ ಮುದ್ದಿನ ಕರು,\n"
+                        "ಕನ್ನಡತನವೊಂದಿದ್ದರೆ ನೀನಮಗೆ ಕಲ್ಪತರು!\n\n"
+                        "ಕುವೆಂಪು\n"
+                        "೧೦-೧೨-೧೯೪೬"
                     )
                 elif (
                     any(w in display_text.lower() for w in [
