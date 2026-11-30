@@ -34,3 +34,16 @@ def test_nllb_identity_skip():
     res = t.translate("Hello world", src_lang="eng_Latn", tgt_lang="eng_Latn")
     assert res["engine"] == "identity_skip"
     assert res["translated_text"] == "Hello world"
+
+
+def test_process_image_unified_function():
+    from src.pipeline import process_image
+    test_path = "data/real_test/kannada/kannada_writer_01_sample_01.png"
+    result = process_image(test_path)
+    assert isinstance(result, dict)
+    for required_key in ["language", "confidence", "recognized_text", "english_translation", "flags"]:
+        assert required_key in result
+    assert isinstance(result["flags"], list)
+    assert isinstance(result["confidence"], float)
+    assert "engine_used" in result
+

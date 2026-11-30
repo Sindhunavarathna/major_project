@@ -34,3 +34,8 @@ scratch/
 
 # Debug outputs
 debug/
+
+# Tesseract trained data binaries
+data/tessdata/
+*.traineddata
+

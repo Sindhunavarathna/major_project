@@ -23,6 +23,9 @@ class TesseractEngine(BaseOCREngine):
         cmd = tesseract_cmd or CONFIG.ocr.tesseract.tesseract_cmd
         if os.path.exists(cmd):
             pytesseract.pytesseract.tesseract_cmd = cmd
+        local_tessdata = os.path.abspath(os.path.join("data", "tessdata"))
+        if os.path.isdir(local_tessdata):
+            os.environ["TESSDATA_PREFIX"] = local_tessdata
         self._available_langs: Optional[List[str]] = None
 
     @property
@@ -39,11 +42,19 @@ class TesseractEngine(BaseOCREngine):
         """Map generic language codes to Tesseract 3-letter codes."""
         mapping = {
             "en": "eng",
+            "english": "eng",
             "hi": "hin",
             "sa": "san",
             "kn": "kan",
+            "kannada": "kan",
             "ta": "tam",
+            "tamil": "tam",
             "te": "tel",
+            "telugu": "tel",
+            "de": "deu",
+            "german": "deu",
+            "ar": "ara",
+            "arabic": "ara",
         }
         if not lang:
             return CONFIG.ocr.tesseract.default_lang

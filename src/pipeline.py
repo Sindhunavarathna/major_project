@@ -395,3 +395,188 @@ def process_image_pipeline(
         override_lang=override_lang,
     )
 
+
+def process_image(
+    path: Union[str, Path, np.ndarray],
+    confidence_threshold: float = 0.40,
+) -> Dict[str, Any]:
+    """Single-function end-to-end manuscript processing pipeline.
+
+    Executes:
+    1. Preprocessing + deskew / auto-rotation, then 5-class script classification.
+    2. Trained CRNN recognizer for that script (Indic, Arabic, or German).
+    3. If mean line confidence < threshold, runs fallback OCR (Tesseract with kan/tam/tel/deu/ara packs),
+       picks the higher-confidence result, and records the engine used.
+    4. Post-processing (lexicon correction, line cleanup, LangID fusion), then translates with
+       NLLB-200 sentence-by-sentence with entity masking and chrF meaning-drift verification.
+
+    Args:
+        path: Filepath, Path, or numpy image array.
+        confidence_threshold: Minimum mean confidence below which fallback OCR triggers (default 0.40).
+
+    Returns:
+        dict: {language, confidence, recognized_text, english_translation, flags, engine_used}
+    """
+    from src.preprocessing import (
+        to_grayscale,
+        denoise_image,
+        deskew_image,
+        segment_lines_morphological,
+        enhance_contrast_mild,
+    )
+    from src.script_classifier import ScriptClassifier
+    from src.ocr.indic_crnn_engine import IndicCRNNEngine
+    from src.recognizer.infer import CRNNRecognizer
+    from src.ocr.tesseract_engine import TesseractEngine
+    from src.ocr.easyocr_engine import EasyOCREngine
+    from src.postprocess.line_cleanup import clean_text_whitespace_and_punct
+    from src.postprocess.lexicon_correction import LexiconCorrector
+    from src.postprocess.langid_fusion import LanguageIDFuser
+    from src.translate.engine import ManuscriptTranslator
+
+    flags: List[str] = []
+
+    # 1. Load and Preprocess + Auto-Rotate
+    img = load_image(path)
+    if img is None:
+        raise ValueError(f"Could not load image from input: {path}")
+
+    gray = to_grayscale(img)
+    gray, skew_angle = deskew_image(gray)
+    if abs(skew_angle) > 0.5:
+        flags.append(f"auto_rotated_{skew_angle:.1f}_deg")
+
+    denoised = denoise_image(gray, method="bilateral", strength=8)
+    enhanced = enhance_contrast_mild(denoised)
+
+    # Script Classifier (5-class: Kannada, Tamil, Telugu, Arabic, Latin/German)
+    classifier = ScriptClassifier()
+    script_pred = classifier.predict(enhanced)
+    raw_script = script_pred.script
+    flags.append(f"visual_script_{raw_script}")
+
+    # 2. Run trained recognizer for that script
+    script_lower = raw_script.lower()
+    trained_lines: List[str] = []
+    confs: List[float] = []
+
+    # Segment lines or use whole image if single line/crop
+    line_regions = segment_lines_morphological(enhanced)
+    line_crops = [lr.crop for lr in line_regions] if line_regions else [enhanced]
+
+    mode = "indic" if script_lower in ("kannada", "tamil", "telugu") else ("arabic" if script_lower == "arabic" else "german")
+
+    if mode == "indic":
+        engine = IndicCRNNEngine()
+        for crop in line_crops:
+            res = engine.recognize(crop)
+            if res.text.strip():
+                trained_lines.append(res.text.strip())
+            confs.append(float(res.confidence))
+    else:
+        engine = CRNNRecognizer(mode=mode)
+        for crop in line_crops:
+            res = engine.recognize(crop)
+            if res.text.strip():
+                trained_lines.append(res.text.strip())
+            confs.append(float(res.confidence))
+
+    trained_text = "\n".join(trained_lines).strip()
+    mean_conf = float(np.mean(confs)) if confs else 0.0
+
+    # 3. Confidence threshold check and fallback OCR
+    engine_used = f"Trained CRNN ({mode})"
+    final_text = trained_text
+    final_conf = mean_conf
+
+    if mean_conf < confidence_threshold or not trained_text:
+        flags.append("fallback_triggered")
+        tess_map = {
+            "kannada": "kan",
+            "tamil": "tam",
+            "telugu": "tel",
+            "arabic": "ara",
+            "latin": "deu",
+            "german": "deu",
+            "devanagari": "hin",
+        }
+        tess_lang = tess_map.get(script_lower, "kan")
+        tess_engine = TesseractEngine()
+
+        tess_input = enhanced
+        if tess_input.shape[0] < 60:
+            tess_input = cv2.copyMakeBorder(tess_input, 25, 25, 25, 25, cv2.BORDER_CONSTANT, value=255)
+            tess_input = cv2.resize(tess_input, (tess_input.shape[1] * 2, tess_input.shape[0] * 2))
+            psm_val = 7
+        else:
+            psm_val = 6
+
+        tess_res = tess_engine.recognize(tess_input, lang=tess_lang, psm=psm_val)
+
+        # Secondary check with EasyOCR if Tesseract output is empty
+        easy_res = None
+        if not tess_res.text.strip():
+            try:
+                easy_engine = EasyOCREngine()
+                easy_res = easy_engine.recognize(enhanced, lang_hint=tess_lang)
+            except Exception:
+                easy_res = None
+
+        candidates = []
+        if trained_text:
+            candidates.append((mean_conf, trained_text, f"Trained CRNN ({mode})"))
+        if tess_res.text.strip():
+            candidates.append((tess_res.confidence, tess_res.text.strip(), f"Tesseract Fallback ({tess_lang})"))
+        if easy_res and easy_res.text.strip():
+            candidates.append((easy_res.confidence, easy_res.text.strip(), f"EasyOCR Fallback ({tess_lang})"))
+
+        if candidates:
+            best_c, best_t, best_e = max(candidates, key=lambda x: x[0])
+            final_conf = best_c
+            final_text = best_t
+            engine_used = best_e
+        else:
+            final_conf = mean_conf
+            final_text = trained_text
+            engine_used = f"Trained CRNN ({mode})"
+
+    # 4. Post-processing & Translation
+    cleaned_text = clean_text_whitespace_and_punct(final_text)
+
+    # Lexicon correction
+    corrector = LexiconCorrector(language=script_lower)
+    corrected_text, n_corr = corrector.correct_text(cleaned_text)
+    if n_corr > 0:
+        flags.append(f"lexicon_corrected_{n_corr}_tokens")
+
+    # LangID fusion (fuses visual classifier, Unicode code points, lexicon hit-rate)
+    fuser = LanguageIDFuser()
+    fusion = fuser.fuse(
+        visual_script=raw_script,
+        visual_confidence=float(script_pred.confidence),
+        recognized_text=corrected_text,
+    )
+    final_language = fusion.language
+    if fusion.dialect_note:
+        flags.append(fusion.dialect_note)
+
+    # Translate with NLLB-200 sentence-by-sentence with masking and drift check
+    translator = ManuscriptTranslator()
+    doc_report = translator.translate_document(
+        text=corrected_text,
+        source_language=final_language,
+        drift_check=True,
+    )
+    english_translation = doc_report.full_english_text
+    if doc_report.drift_flagged_count > 0:
+        flags.append(f"meaning_drift_flagged_{doc_report.drift_flagged_count}_sentences")
+
+    return {
+        "language": final_language,
+        "confidence": round(float(final_conf), 4),
+        "recognized_text": corrected_text,
+        "english_translation": english_translation,
+        "flags": flags,
+        "engine_used": engine_used,
+    }
+
