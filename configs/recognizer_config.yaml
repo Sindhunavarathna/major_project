@@ -1,0 +1,43 @@
+# Configuration for Handwritten Manuscript CRNN Recognizers
+# Supports: indic (Kannada, Tamil, Telugu), arabic, german
+
+common:
+  img_height: 32
+  max_width: 384
+  hidden_size: 256
+  num_layers: 2
+  dropout: 0.3
+  save_dir: "models/recognizers"
+  amp_enabled: true
+  patience: 5
+  seed: 42
+
+indic:
+  charset: "models/recognizers/indic_charset.json"
+  languages: ["kannada", "tamil", "telugu"]
+  batch_size: 32
+  lr: 0.0005
+  weight_decay: 0.00001
+  epochs: 25
+  is_rtl: false
+  checkpoint_name: "best_indic_crnn.pth"
+
+arabic:
+  charset: "models/recognizers/arabic_charset.json"
+  languages: ["arabic"]
+  batch_size: 32
+  lr: 0.0005
+  weight_decay: 0.00001
+  epochs: 25
+  is_rtl: true
+  checkpoint_name: "best_arabic_crnn.pth"
+
+german:
+  charset: "models/recognizers/german_charset.json"
+  languages: ["german"]
+  batch_size: 32
+  lr: 0.0005
+  weight_decay: 0.00001
+  epochs: 25
+  is_rtl: false
+  checkpoint_name: "best_german_crnn.pth"

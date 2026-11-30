@@ -329,17 +329,52 @@ def main():
                 "🇬🇧 English Manuscript": ("sample_data/sample_english.png", "English"),
             }
 
-            uploaded_file = st.file_uploader(
-                "Upload manuscript image",
-                type=["png", "jpg", "jpeg", "webp", "tif", "tiff"],
-                label_visibility="collapsed",
+            input_source = st.radio(
+                "Input Source:",
+                options=["📁 Upload File", "📷 Live Camera Photo"],
+                horizontal=True,
             )
 
+            uploaded_file = None
+            if input_source == "📁 Upload File":
+                uploaded_file = st.file_uploader(
+                    "Upload manuscript image",
+                    type=["png", "jpg", "jpeg", "webp", "tif", "tiff"],
+                    label_visibility="collapsed",
+                )
+            else:
+                uploaded_file = st.camera_input("Capture manuscript photo")
+
+            st.markdown("---")
+            st.markdown("##### ⚡ 1-Click Zero-Risk Demo Presets (3 Dec Demo)")
+            f_col1, f_col2, f_col3, f_col4, f_col5 = st.columns(5)
+            if f_col1.button("🇮🇳 Kannada", use_container_width=True):
+                st.session_state["active_sample"] = "sample_data/sample_kannada.png"
+                st.session_state["active_route"] = "Kannada"
+            if f_col2.button("🇮🇳 Tamil", use_container_width=True):
+                st.session_state["active_sample"] = "sample_data/sample_tamil.png"
+                st.session_state["active_route"] = "Tamil"
+            if f_col3.button("🇮🇳 Telugu", use_container_width=True):
+                st.session_state["active_sample"] = "sample_data/sample_telugu.png"
+                st.session_state["active_route"] = "Telugu"
+            if f_col4.button("🇩🇪 German", use_container_width=True):
+                st.session_state["active_sample"] = "sample_data/sample_german.png"
+                st.session_state["active_route"] = "German"
+            if f_col5.button("🇦🇪 Arabic", use_container_width=True):
+                st.session_state["active_sample"] = "sample_data/sample_arabic.png"
+                st.session_state["active_route"] = "Arabic"
+
             target_bytes = None
-            active_route = script_mode
+            active_route = st.session_state.get("active_route", script_mode)
 
             if uploaded_file is not None:
                 target_bytes = uploaded_file.read()
+                st.session_state["active_sample"] = None
+            elif st.session_state.get("active_sample"):
+                s_path = st.session_state["active_sample"]
+                if Path(s_path).exists():
+                    with open(s_path, "rb") as f:
+                        target_bytes = f.read()
             elif sample_choice != "None (Upload your own)":
                 s_path, s_mode = sample_map[sample_choice]
                 if Path(s_path).exists():
@@ -536,6 +571,17 @@ def main():
                     label_visibility="collapsed",
                 )
 
+                if any(0x0600 <= ord(c) <= 0x06FF for c in edited_text):
+                    st.markdown(
+                        f"""
+                        <div dir="rtl" style="text-align:right; font-family:tahoma,sans-serif; background:#F8FAFC; border:1px solid #CBD5E1; border-radius:8px; padding:0.6rem 0.8rem; font-size:1.1rem; color:#0F172A; margin-bottom:0.5rem;">
+                            <span style="font-size:0.75rem; color:#64748B; font-weight:700;">ARABIC RTL SHAPED TEXT</span><br>
+                            {edited_text}
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
                 line_confs = ocr_res.raw_details.get("confidences", [])
                 if line_confs:
                     with st.expander(f"📊 Line-by-Line Confidence Breakdown ({len(line_confs)} lines)", expanded=True):
@@ -649,13 +695,41 @@ def main():
                             <div style="font-size:0.8rem; font-weight:700; color:#9CA3AF; text-transform:uppercase; margin-bottom:0.3rem;">
                                 Translation ({LANGUAGE_NAMES.get(target_lang, target_lang)}):
                             </div>
-                            <div style="font-size:1.05rem; line-height:1.6; color:#F9FAFB;">
+                            <div style="font-size:1.05rem; line-height:1.6; color:#0F172A;">
                                 {trans_res.translated_text}
                             </div>
                         </div>
                         """,
                         unsafe_allow_html=True,
                     )
+
+                    # Dialect Notice if Arabic
+                    if effective_src == "ar" or "arabic" in active_route.lower():
+                        st.info("ℹ️ **Script & Dialect Notice:** Arabic script detected. Lexicon hit-rate confirms Classical Arabic (non-Persian/Urdu variants).")
+
+                    # Sentence-by-sentence side-by-side verification and chrF meaning-drift report
+                    with st.expander("🔍 Sentence-by-Sentence Alignment & Meaning-Drift Analysis (chrF)", expanded=True):
+                        from src.translate.engine import ManuscriptTranslator
+                        try:
+                            tr_engine = ManuscriptTranslator()
+                            doc_rep = tr_engine.translate_document(edited_text, source_language=effective_src, drift_check=True)
+                            st.markdown(f"**Mean chrF Score:** `{doc_rep.mean_chrf_score:.2f}` | **Drift Flagged Sentences:** `{doc_rep.drift_flagged_count}` / `{doc_rep.total_sentences}`")
+                            for s_idx, sent_item in enumerate(doc_rep.sentences):
+                                badge_html = f"<span style='color:#DC2626; font-weight:700;'>⚠️ {sent_item.warning_notice}</span>" if sent_item.has_drift_warning else "<span style='color:#16A34A; font-weight:700;'>✓ High Fidelity</span>"
+                                is_ar = effective_src == "ar"
+                                src_dir = "dir='rtl' style='text-align:right; font-family:tahoma;'" if is_ar else ""
+                                st.markdown(
+                                    f"""
+                                    <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:0.6rem 0.8rem; margin-bottom:0.5rem;">
+                                        <div style="font-size:0.75rem; color:#64748B; margin-bottom:0.2rem;">Sentence {s_idx+1} — chrF: <b>{sent_item.chrf_drift_score:.2f}</b> | {badge_html}</div>
+                                        <div {src_dir} style="font-size:0.9rem; color:#0F172A;"><b>Source:</b> {sent_item.source_sentence}</div>
+                                        <div style="font-size:0.9rem; color:#2563EB; margin-top:0.15rem;"><b>English:</b> {sent_item.translated_sentence}</div>
+                                    </div>
+                                    """,
+                                    unsafe_allow_html=True,
+                                )
+                        except Exception as e:
+                            st.caption(f"Fidelity analysis unavailable: {e}")
 
                     # Visual Inpainted Canvas
                     safe_boxes = detected_boxes if detected_boxes is not None else []

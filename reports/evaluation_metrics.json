@@ -1,0 +1,101 @@
+{
+  "timestamp": "2026-11-30 12:45:54",
+  "language_identification": {
+    "accuracy": 1.0,
+    "confusion_matrix": {
+      "kannada": {
+        "kannada": 30,
+        "tamil": 0,
+        "telugu": 0,
+        "german": 0,
+        "arabic": 0
+      },
+      "tamil": {
+        "kannada": 0,
+        "tamil": 30,
+        "telugu": 0,
+        "german": 0,
+        "arabic": 0
+      },
+      "telugu": {
+        "kannada": 0,
+        "tamil": 0,
+        "telugu": 30,
+        "german": 0,
+        "arabic": 0
+      },
+      "german": {
+        "kannada": 0,
+        "tamil": 0,
+        "telugu": 0,
+        "german": 1,
+        "arabic": 0
+      },
+      "arabic": {
+        "kannada": 0,
+        "tamil": 0,
+        "telugu": 0,
+        "german": 0,
+        "arabic": 2
+      }
+    }
+  },
+  "per_language_ocr": {
+    "kannada": {
+      "cer": 1.0,
+      "wer": 1.0,
+      "samples_count": 30,
+      "ms_per_sample": 164.19
+    },
+    "tamil": {
+      "cer": 1.3161,
+      "wer": 1.0,
+      "samples_count": 30,
+      "ms_per_sample": 92.53
+    },
+    "telugu": {
+      "cer": 1.0,
+      "wer": 1.0,
+      "samples_count": 30,
+      "ms_per_sample": 92.87
+    },
+    "german": {
+      "cer": 1.0,
+      "wer": 1.0,
+      "samples_count": 2,
+      "ms_per_sample": 125.91
+    },
+    "arabic": {
+      "cer": 1.0,
+      "wer": 1.0,
+      "samples_count": 2,
+      "ms_per_sample": 115.15
+    }
+  },
+  "ablation_study": [
+    {
+      "configuration": "1. Raw CRNN+CTC (no postprocessing)",
+      "cer": 1.0,
+      "wer": 1.0,
+      "runtime_ms": 114.11
+    },
+    {
+      "configuration": "2. CRNN + Image Preprocessing (Sauvola)",
+      "cer": 1.0,
+      "wer": 1.0,
+      "runtime_ms": 381.21
+    },
+    {
+      "configuration": "3. CRNN + Sauvola + Lexicon Correction",
+      "cer": 1.0,
+      "wer": 1.0,
+      "runtime_ms": 259.57
+    },
+    {
+      "configuration": "4. CRNN + Sauvola + Lexicon + Char n-gram LM",
+      "cer": 1.0,
+      "wer": 1.0,
+      "runtime_ms": 261.87
+    }
+  ]
+}

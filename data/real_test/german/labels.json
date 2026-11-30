@@ -1,0 +1,12 @@
+[
+  {
+    "image": "german_sample_01.png",
+    "text": "Alte Handschriften bewahren Wissen vergangener Jahrhunderte.",
+    "writer_id": "german_historical_01"
+  },
+  {
+    "image": "german_sample_02.png",
+    "text": "Darin liegt die Kunst und die Wahrheit des Lebens.",
+    "writer_id": "german_kurrent_02"
+  }
+]

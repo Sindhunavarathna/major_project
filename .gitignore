@@ -31,3 +31,6 @@ Thumbs.db
 # Temporary scratch directory
 scratch/
 
+
+# Debug outputs
+debug/

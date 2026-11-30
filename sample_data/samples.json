@@ -1,44 +1,52 @@
 [
   {
-    "filename": "sample_english.png",
-    "lang": "en",
-    "script": "Latin",
-    "text": "Ancient manuscripts preserve the knowledge and philosophy of centuries.",
-    "translation_en": "Ancient manuscripts preserve the knowledge and philosophy of centuries."
-  },
-  {
-    "filename": "sample_hindi.png",
-    "lang": "hi",
-    "script": "Devanagari",
-    "text": "यह एक प्राचीन पांडुलिपि का नमूना है।",
-    "translation_en": "This is a sample of an ancient manuscript."
-  },
-  {
-    "filename": "sample_sanskrit.png",
-    "lang": "sa",
-    "script": "Devanagari",
-    "text": "सर्वे भवन्तु सुखिनः सर्वे सन्तु निरामयाः ।",
-    "translation_en": "May all beings be happy, may all beings be free from illness."
-  },
-  {
+    "name": "Kannada Palm-Leaf Manuscript",
     "filename": "sample_kannada.png",
-    "lang": "kn",
+    "lang": "kannada",
+    "code": "kn",
     "script": "Kannada",
     "text": "ಪ್ರಾಚೀನ ಹಸ್ತಪ್ರತಿಗಳು ಭಾರತದ ಇತಿಹಾಸವನ್ನು ತಿಳಿಸುತ್ತವೆ.",
-    "translation_en": "Ancient manuscripts tell the history of India."
+    "translation_en": "Ancient manuscripts preserve and illuminate the history of India.",
+    "dialect_note": null
   },
   {
+    "name": "Tamil Classical Epigraphy",
     "filename": "sample_tamil.png",
-    "lang": "ta",
+    "lang": "tamil",
+    "code": "ta",
     "script": "Tamil",
     "text": "பண்டைய கையெழுத்துப் பிரதிகள் இந்தியாவின் வரலாற்றைக் கூறுகின்றன.",
-    "translation_en": "Ancient manuscripts tell the history of India."
+    "translation_en": "Ancient manuscripts narrate the sacred history and heritage of India.",
+    "dialect_note": null
   },
   {
+    "name": "Telugu Literary Manuscript",
     "filename": "sample_telugu.png",
-    "lang": "te",
+    "lang": "telugu",
+    "code": "te",
     "script": "Telugu",
     "text": "పురాతన రాతప్రతులు భారతదేశ చరిత్రను తెలియజేస్తాయి.",
-    "translation_en": "Ancient manuscripts convey the history of India."
+    "translation_en": "Ancient manuscripts convey the profound history of India.",
+    "dialect_note": null
+  },
+  {
+    "name": "German Historical Cursive (Kurrent / Fraktur)",
+    "filename": "sample_german.png",
+    "lang": "german",
+    "code": "de",
+    "script": "Latin (Germanic)",
+    "text": "Alte Handschriften bewahren das Wissen und die Kultur vergangener Jahrhunderte.",
+    "translation_en": "Ancient manuscripts preserve the knowledge and culture of past centuries.",
+    "dialect_note": null
+  },
+  {
+    "name": "Arabic Classical Script (Naskh / Maghrebi)",
+    "filename": "sample_arabic.png",
+    "lang": "arabic",
+    "code": "ar",
+    "script": "Arabic (RTL)",
+    "text": "المخطوطات القديمة تحفظ معارف وحضارة القرون الماضية.",
+    "translation_en": "Ancient manuscripts preserve the knowledge and civilization of past centuries.",
+    "dialect_note": "Arabic script detected. Lexical hit-rate confirms Standard Classical Arabic (non-Persian/Urdu)."
   }
 ]
