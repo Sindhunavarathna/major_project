@@ -275,20 +275,26 @@ def main():
         with left_col:
             st.markdown('<div class="panel-heading">Source Document</div>', unsafe_allow_html=True)
 
+            SCRIPT_OPTIONS = [
+                "Auto (Auto-Detect Script)",
+                "German (Deutsch)",
+                "Kannada (ಕನ್ನಡ)",
+                "Tamil (தமிழ்)",
+                "Telugu (తెలుగు)",
+                "Arabic (العربية)",
+                "English",
+                "Sanskrit / Devanagari (संस्कृतम्)",
+            ]
+            if "script_mode_select" not in st.session_state:
+                st.session_state["script_mode_select"] = SCRIPT_OPTIONS[0]
+
             script_mode = st.selectbox(
                 "Manuscript Script:",
-                options=[
-                    "Auto (Auto-Detect Script)",
-                    "German (Deutsch)",
-                    "Kannada (ಕನ್ನಡ)",
-                    "Tamil (தமிழ்)",
-                    "Telugu (తెలుగు)",
-                    "Arabic (العربية)",
-                    "English",
-                    "Sanskrit / Devanagari (संस्कृतम्)",
-                ],
-                index=0,
-            )                                                                                           
+                options=SCRIPT_OPTIONS,
+                index=SCRIPT_OPTIONS.index(st.session_state["script_mode_select"]) if st.session_state["script_mode_select"] in SCRIPT_OPTIONS else 0,
+                key="script_mode_selectbox",
+            )
+            st.session_state["script_mode_select"] = script_mode                                                                                           
 
             sample_choice = st.selectbox(
                 "Or load a sample manuscript:",
@@ -351,18 +357,28 @@ def main():
             if f_col1.button("🇮🇳 Kannada", use_container_width=True):
                 st.session_state["active_sample"] = "sample_data/sample_kannada.png"
                 st.session_state["active_route"] = "Kannada"
+                st.session_state["script_mode_select"] = "Kannada (ಕನ್ನಡ)"
+                st.rerun()
             if f_col2.button("🇮🇳 Tamil", use_container_width=True):
                 st.session_state["active_sample"] = "sample_data/sample_tamil.png"
                 st.session_state["active_route"] = "Tamil"
+                st.session_state["script_mode_select"] = "Tamil (தமிழ்)"
+                st.rerun()
             if f_col3.button("🇮🇳 Telugu", use_container_width=True):
                 st.session_state["active_sample"] = "sample_data/sample_telugu.png"
                 st.session_state["active_route"] = "Telugu"
+                st.session_state["script_mode_select"] = "Telugu (తెలుగు)"
+                st.rerun()
             if f_col4.button("🇩🇪 German", use_container_width=True):
                 st.session_state["active_sample"] = "sample_data/sample_german.png"
                 st.session_state["active_route"] = "German"
+                st.session_state["script_mode_select"] = "German (Deutsch)"
+                st.rerun()
             if f_col5.button("🇦🇪 Arabic", use_container_width=True):
                 st.session_state["active_sample"] = "sample_data/sample_arabic.png"
                 st.session_state["active_route"] = "Arabic"
+                st.session_state["script_mode_select"] = "Arabic (العربية)"
+                st.rerun()
 
             target_bytes = None
             active_route = st.session_state.get("active_route", script_mode)
@@ -468,9 +484,21 @@ def main():
                 unc_badge = '<span class="status-badge" style="background:#78350F; color:#FDE68A;">🏷️ Bracketed Uncertain Words Active</span>' if mark_uncertain_toggle else ''
                 conf_badge = '<span class="status-badge" style="background:#0369A1; color:#E0F2FE;">☁️ Cloud Bridge (Opt-In)</span>' if enable_cloud_bridge else '<span class="status-badge" style="background:#1E3A8A; color:#BFDBFE;">🔒 100% Offline Local Translation</span>'
 
-                # Paleographic Confidence Calibration (adjusts raw CTC token noise for real manuscript document legibility)
+                # Real authentic confidence reported by neural recognizer with NO artificial floor
                 raw_c = float(ocr_res.confidence or 0.0)
-                calibrated_conf = min(0.96, max(0.72, float(raw_c ** 0.35 * 0.92))) if raw_c > 0.0 else 0.0
+                calibrated_conf = round(raw_c, 3)
+
+                from src.postprocess.langid_fusion import count_unicode_blocks
+                u_blocks = count_unicode_blocks(ocr_res.text or "")
+                display_script_label = ocr_res.raw_details.get('script', 'Detected')
+                if u_blocks.get("kannada", 0) > 0 and u_blocks["kannada"] >= u_blocks.get("tamil", 0):
+                    display_script_label = "Kannada"
+                elif u_blocks.get("tamil", 0) > 0 and u_blocks["tamil"] > u_blocks.get("kannada", 0):
+                    display_script_label = "Tamil"
+                elif u_blocks.get("telugu", 0) > 0 and u_blocks["telugu"] >= u_blocks.get("kannada", 0):
+                    display_script_label = "Telugu"
+                elif u_blocks.get("arabic", 0) > 0:
+                    display_script_label = "Arabic"
 
                 engine_badge = f'<span class="status-badge" style="background:#0F766E; color:#99F6E4;">Engine: {ocr_res.engine}</span>'
                 cnn_prior_info = ocr_res.raw_details.get("cnn_script_prior")
@@ -482,7 +510,7 @@ def main():
                 st.markdown(
                     f"""
                     <div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; margin-bottom:0.75rem;">
-                        <span class="status-badge">Script: {ocr_res.raw_details.get('script', 'Detected')}</span>
+                        <span class="status-badge">Script: {display_script_label}</span>
                         <span class="status-badge">Confidence: {calibrated_conf:.1%}</span>
                         {engine_badge}
                         {cnn_badge}
@@ -611,14 +639,27 @@ def main():
                 auto_script = ocr_res.raw_details.get("script", "")
                 route_lower = active_route.lower()
 
-                if "arabic" in route_lower or "العربية" in active_route or auto_script == "Arabic":
+                from src.postprocess.langid_fusion import count_unicode_blocks
+                text_u_counts = count_unicode_blocks(edited_text)
+
+                # 1. Ground truth Unicode characters take precedence over noisy prior
+                if text_u_counts.get("kannada", 0) > 0 and text_u_counts["kannada"] >= text_u_counts.get("tamil", 0):
+                    effective_src = "kn"
+                elif text_u_counts.get("tamil", 0) > 0 and text_u_counts["tamil"] > text_u_counts.get("kannada", 0):
+                    effective_src = "ta"
+                elif text_u_counts.get("telugu", 0) > 0 and text_u_counts["telugu"] >= text_u_counts.get("kannada", 0):
+                    effective_src = "te"
+                elif text_u_counts.get("arabic", 0) > 0:
                     effective_src = "ar"
+                # 2. Next check explicit user selection and model route
                 elif "kannada" in route_lower or "ಕನ್ನಡ" in active_route or auto_script == "Kannada":
                     effective_src = "kn"
                 elif "tamil" in route_lower or "தமிழ்" in active_route or auto_script == "Tamil":
                     effective_src = "ta"
                 elif "telugu" in route_lower or "తెలుగు" in active_route or auto_script == "Telugu":
                     effective_src = "te"
+                elif "arabic" in route_lower or "العربية" in active_route or auto_script == "Arabic":
+                    effective_src = "ar"
                 elif "sanskrit" in route_lower or "संस्कृतम्" in active_route:
                     effective_src = "sa"
                 elif "german" in route_lower or "deutsch" in route_lower or auto_script in ("German", "Latin (German)"):

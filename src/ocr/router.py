@@ -230,6 +230,18 @@ class OCRRouter:
                 else:
                     weighted_scores["Telugu"] = (max(kn_w, te_w) * 1.05, te_ch)
 
+            from src.postprocess.langid_fusion import compute_lexicon_hit_rate, count_unicode_blocks
+            kn_hit = compute_lexicon_hit_rate(probe_kn.text or "", "kannada")
+            ta_hit = compute_lexicon_hit_rate(probe_ta.text or "", "tamil")
+            te_hit = compute_lexicon_hit_rate(probe_te.text or "", "telugu")
+
+            if kn_hit > 0.0:
+                weighted_scores["Kannada"] = (weighted_scores["Kannada"][0] * (1.0 + 5.0 * kn_hit), kn_ch)
+            if ta_hit > 0.0:
+                weighted_scores["Tamil"] = (weighted_scores["Tamil"][0] * (1.0 + 5.0 * ta_hit), ta_ch)
+            if te_hit > 0.0:
+                weighted_scores["Telugu"] = (weighted_scores["Telugu"][0] * (1.0 + 5.0 * te_hit), te_ch)
+
             best_script, (best_score, best_count) = max(weighted_scores.items(), key=lambda item: item[1][0])
 
             LOGGER.info("Auto-detected %s script (weighted_score=%.2f, chars=%d). Executing full resolution OCR...", best_script, best_score, best_count)
@@ -295,6 +307,17 @@ class OCRRouter:
                         display_script = "English"
 
             output_text = full_res.text
+            # Unicode block verification: ground truth characters in output_text take precedence over noisy probe
+            actual_counts = count_unicode_blocks(output_text or "")
+            if actual_counts.get("kannada", 0) > 0 and actual_counts["kannada"] >= actual_counts.get("tamil", 0):
+                display_script = "Kannada"
+            elif actual_counts.get("tamil", 0) > 0 and actual_counts["tamil"] > actual_counts.get("kannada", 0):
+                display_script = "Tamil"
+            elif actual_counts.get("telugu", 0) > 0 and actual_counts["telugu"] >= actual_counts.get("kannada", 0):
+                display_script = "Telugu"
+            elif actual_counts.get("arabic", 0) > 0:
+                display_script = "Arabic"
+
             engine_name = f"EasyOCR ({display_script})" if display_script != "Devanagari" else "EasyOCR (Devanagari/Sanskrit)"
             raw_meta = {
                 "script": display_script,
