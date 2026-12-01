@@ -9,15 +9,22 @@ Supports:
 
 import argparse
 import os
+from pathlib import Path
+import sys
 import time
 from typing import Dict, List, Optional, Tuple
 import yaml
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.data import DataLoader
+from torch.utils.data import ConcatDataset, DataLoader
 
+import config as project_config  # noqa: F401 - verifies root config.py resolution
 from src.data.loader import get_dataset_splits
 from src.recognizer.charsets import (
     OCRCharset,
@@ -77,9 +84,19 @@ def compute_cer_wer(predictions: List[str], references: List[str]) -> Tuple[floa
 
 
 def collate_crnn(batch, charset: OCRCharset):
-    """Collate batch with CTC targets and lengths."""
+    """Collate batch into (B, 1, 32, W) with CTC targets and lengths."""
     tensors, texts, langs = zip(*batch)
-    batch_tensors = torch.cat(tensors, dim=0)  # (B, 1, 32, W)
+    # Normalize each tensor to (1, 32, W) and pad to max batch width
+    norm_tensors = []
+    max_w = max(t.shape[-1] for t in tensors)
+    for t in tensors:
+        if t.dim() == 4:
+            t = t.squeeze(0)
+        if t.shape[-1] < max_w:
+            pad_w = max_w - t.shape[-1]
+            t = torch.nn.functional.pad(t, (0, pad_w), value=1.0)
+        norm_tensors.append(t)
+    batch_tensors = torch.stack(norm_tensors, dim=0)  # (B, 1, 32, max_w)
 
     targets: List[int] = []
     target_lengths: List[int] = []
@@ -103,9 +120,15 @@ def train_recognizer(
     lr: Optional[float] = None,
     device: str = "cuda" if torch.cuda.is_available() else "cpu",
     resume_path: Optional[str] = None,
+    n_train: Optional[int] = None,
+    n_val: Optional[int] = None,
+    save_every_epoch: bool = True,
 ) -> Dict[str, float]:
-    """Train CRNN model with CTC loss and validation CER early stopping."""
-    with open(config_path, "r", encoding="utf-8") as f:
+    """Train CRNN model with CTC loss, per-epoch checkpointing, and validation CER early stopping."""
+    cfg_file = Path(config_path)
+    if not cfg_file.is_absolute():
+        cfg_file = PROJECT_ROOT / cfg_file
+    with open(cfg_file, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
 
     common_cfg = cfg.get("common", {})
@@ -125,28 +148,35 @@ def train_recognizer(
         charset_file = os.path.join(save_dir, "german_charset.json")
 
     charset.save(charset_file)
-    LOGGER.info("Initialized %s charset with %d tokens", mode, len(charset))
+    LOGGER.info("Initialized %s charset with %d tokens (%s)", mode, len(charset), charset_file)
 
-    # 2. Build Datasets
-    primary_lang = mode_cfg.get("languages", ["kannada"])[0]
-    n_train = 300 if mode != "indic" else 150
-    n_val = 60 if mode != "indic" else 30
+    # 2. Build Datasets (train/val on synthetic only; real_test never touched)
+    languages = mode_cfg.get("languages", ["kannada"] if mode == "indic" else [mode])
+    samples_train_per_lang = n_train if n_train is not None else (800 if mode == "indic" else 1200)
+    samples_val_per_lang = n_val if n_val is not None else (120 if mode == "indic" else 200)
 
-    train_ds, val_ds, _ = get_dataset_splits(language=primary_lang, n_synthetic_train=n_train, n_synthetic_val=n_val)
+    train_datasets = []
+    val_datasets = []
+    for idx, lang_name in enumerate(languages):
+        tr_ds, va_ds, _ = get_dataset_splits(
+            language=lang_name,
+            n_synthetic_train=samples_train_per_lang,
+            n_synthetic_val=samples_val_per_lang,
+            seed=42 + idx * 100,
+        )
+        train_datasets.append(tr_ds)
+        val_datasets.append(va_ds)
 
-    # If Indic, combine Kannada, Tamil, Telugu samples
-    if mode == "indic":
-        from torch.utils.data import ConcatDataset
-        _, val_ta, _ = get_dataset_splits(language="tamil", n_synthetic_train=n_train, n_synthetic_val=n_val)
-        _, val_te, _ = get_dataset_splits(language="telugu", n_synthetic_train=n_train, n_synthetic_val=n_val)
-        train_ds = ConcatDataset([train_ds, val_ta, val_te])
+    train_ds = ConcatDataset(train_datasets) if len(train_datasets) > 1 else train_datasets[0]
+    val_ds = ConcatDataset(val_datasets) if len(val_datasets) > 1 else val_datasets[0]
 
-    n_epochs = epochs or mode_cfg.get("epochs", 20)
-    b_size = batch_size or mode_cfg.get("batch_size", 32)
-    learning_rate = lr or mode_cfg.get("lr", 0.0005)
+    n_epochs = epochs if epochs is not None else mode_cfg.get("epochs", 25)
+    b_size = batch_size if batch_size is not None else mode_cfg.get("batch_size", 32)
+    learning_rate = lr if lr is not None else mode_cfg.get("lr", 0.0005)
     is_rtl = mode_cfg.get("is_rtl", False)
     checkpoint_name = mode_cfg.get("checkpoint_name", f"best_{mode}_crnn.pth")
     checkpoint_path = os.path.join(save_dir, checkpoint_name)
+    last_ckpt_path = os.path.join(save_dir, f"last_{mode}_crnn.pth")
 
     train_loader = DataLoader(
         train_ds,
@@ -173,7 +203,11 @@ def train_recognizer(
 
     ctc_loss = nn.CTCLoss(blank=charset.BLANK_INDEX, zero_infinity=True)
     optimizer = optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-5)
-    scaler = torch.cuda.amp.GradScaler(enabled=(device == "cuda" and common_cfg.get("amp_enabled", True)))
+    use_amp = (device_obj.type == "cuda" and common_cfg.get("amp_enabled", True))
+    try:
+        scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    except Exception:
+        scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
 
     best_val_cer = float("inf")
     start_epoch = 1
@@ -189,7 +223,10 @@ def train_recognizer(
     patience = common_cfg.get("patience", 5)
     epochs_no_improve = 0
 
-    LOGGER.info("Starting %s training for %d epochs on %s...", mode.upper(), n_epochs, device)
+    LOGGER.info(
+        "Starting %s training (%d train, %d val samples) for %d epochs on %s...",
+        mode.upper(), len(train_ds), len(val_ds), n_epochs, device,
+    )
     for epoch in range(start_epoch, n_epochs + 1):
         model.train()
         train_loss = 0.0
@@ -201,7 +238,7 @@ def train_recognizer(
             target_lens = target_lens.to(device_obj)
 
             optimizer.zero_grad()
-            with torch.cuda.amp.autocast(enabled=(device == "cuda")):
+            with torch.amp.autocast(device_type=device_obj.type, enabled=use_amp):
                 log_probs = model(batch_imgs)  # (T, B, num_classes)
                 T, B, _ = log_probs.size()
                 input_lengths = torch.full(size=(B,), fill_value=T, dtype=torch.long, device=device_obj)
@@ -221,43 +258,61 @@ def train_recognizer(
         model.eval()
         val_preds: List[str] = []
         val_refs: List[str] = []
+        per_lang_preds: Dict[str, List[str]] = {}
+        per_lang_refs: Dict[str, List[str]] = {}
         with torch.no_grad():
-            for batch_imgs, _, _, refs, _ in val_loader:
+            for batch_imgs, _, _, refs, langs in val_loader:
                 batch_imgs = batch_imgs.to(device_obj)
                 log_probs = model(batch_imgs)
                 probs = torch.exp(log_probs)  # (T, B, C)
-                # Greedy CTC decode
                 max_indices = torch.argmax(probs, dim=-1).permute(1, 0).cpu().tolist()  # (B, T)
-                for seq in max_indices:
+                for seq, ref, lg in zip(max_indices, refs, langs):
                     decoded = charset.decode(seq, collapse_repeats=True, remove_blanks=True)
                     val_preds.append(decoded)
-                val_refs.extend(refs)
+                    val_refs.append(ref)
+                    per_lang_preds.setdefault(lg, []).append(decoded)
+                    per_lang_refs.setdefault(lg, []).append(ref)
 
         val_cer, val_wer = compute_cer_wer(val_preds, val_refs)
         elapsed = time.time() - t0
+        lang_summary = " | ".join(
+            f"{lg}: CER={compute_cer_wer(per_lang_preds[lg], per_lang_refs[lg])[0]*100:.1f}%"
+            for lg in sorted(per_lang_preds)
+        )
         LOGGER.info(
-            "Epoch [%02d/%02d] (%.1fs) - Train Loss: %.4f | Val CER: %.2f%% | Val WER: %.2f%%",
+            "Epoch [%02d/%02d] (%.1fs) - Train Loss: %.4f | Val CER: %.2f%% | Val WER: %.2f%% (%s)",
             epoch,
             n_epochs,
             elapsed,
             avg_train_loss,
             val_cer * 100,
             val_wer * 100,
+            lang_summary,
         )
 
-        if val_cer < best_val_cer:
+        ckpt_payload = {
+            "epoch": epoch,
+            "model_state_dict": model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "best_val_cer": min(best_val_cer, val_cer),
+            "val_cer": val_cer,
+            "val_wer": val_wer,
+            "charset_name": charset.name,
+            "is_rtl": is_rtl,
+            "mode": mode,
+        }
+
+        # Always save latest checkpoint every epoch
+        torch.save(ckpt_payload, last_ckpt_path)
+        if save_every_epoch:
+            epoch_ckpt_path = os.path.join(save_dir, f"epoch_{epoch:02d}_{mode}_crnn.pth")
+            torch.save(ckpt_payload, epoch_ckpt_path)
+            LOGGER.info("  --> Saved epoch %d checkpoint to %s", epoch, epoch_ckpt_path)
+
+        if val_cer <= best_val_cer:
             best_val_cer = val_cer
             epochs_no_improve = 0
-            torch.save({
-                "epoch": epoch,
-                "model_state_dict": model.state_dict(),
-                "optimizer_state_dict": optimizer.state_dict(),
-                "best_val_cer": best_val_cer,
-                "val_wer": val_wer,
-                "charset_name": charset.name,
-                "is_rtl": is_rtl,
-                "mode": mode,
-            }, checkpoint_path)
+            torch.save(ckpt_payload, checkpoint_path)
             LOGGER.info("  --> Saved new best %s checkpoint (CER: %.2f%%) to %s", mode, best_val_cer * 100, checkpoint_path)
         else:
             epochs_no_improve += 1
@@ -265,16 +320,25 @@ def train_recognizer(
                 LOGGER.info("Early stopping triggered after %d epochs without CER improvement.", patience)
                 break
 
-    return {"mode": mode, "best_val_cer": best_val_cer, "checkpoint_path": checkpoint_path}
+    return {
+        "mode": mode,
+        "best_val_cer": best_val_cer,
+        "checkpoint_path": checkpoint_path,
+        "last_checkpoint_path": last_ckpt_path,
+    }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train custom CRNN handwriting recognizers")
     parser.add_argument("--mode", type=str, default="indic", choices=["indic", "arabic", "german"], help="Recognizer mode")
     parser.add_argument("--config", type=str, default="configs/recognizer_config.yaml", help="Path to config YAML")
-    parser.add_argument("--epochs", type=int, default=15, help="Number of epochs")
-    parser.add_argument("--batch-size", type=int, default=32, help="Batch size")
-    parser.add_argument("--lr", type=float, default=0.0005, help="Learning rate")
+    parser.add_argument("--epochs", type=int, default=None, help="Number of epochs")
+    parser.add_argument("--batch-size", type=int, default=None, help="Batch size")
+    parser.add_argument("--lr", type=float, default=None, help="Learning rate")
+    parser.add_argument("--n-train", type=int, default=None, help="Synthetic training samples per language")
+    parser.add_argument("--n-val", type=int, default=None, help="Synthetic validation samples per language")
+    parser.add_argument("--save-every-epoch", action="store_true", default=True, help="Save a checkpoint every epoch")
+    parser.add_argument("--no-save-every-epoch", dest="save_every_epoch", action="store_false")
     parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu", help="Device")
     parser.add_argument("--resume", type=str, default=None, help="Checkpoint resume path")
     args = parser.parse_args()
@@ -287,4 +351,7 @@ if __name__ == "__main__":
         lr=args.lr,
         device=args.device,
         resume_path=args.resume,
+        n_train=args.n_train,
+        n_val=args.n_val,
+        save_every_epoch=args.save_every_epoch,
     )

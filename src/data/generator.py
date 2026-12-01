@@ -78,37 +78,55 @@ CORPORA: Dict[str, List[str]] = {
 
 
 def get_fonts_for_language(language: str, size: int = 32) -> List[ImageFont.ImageFont]:
-    """Return available authentic fonts for the given language."""
+    """Return available authentic fonts for the given language across Windows and Linux/Colab."""
+    import glob
     lang_lower = language.lower()
     candidate_paths: List[str] = []
 
-    if lang_lower in ("kannada", "tamil", "telugu"):
-        candidate_paths = [
+    if lang_lower == "kannada":
+        candidate_paths.extend([
             r"C:\Windows\Fonts\Nirmala.ttc",
+            r"C:\Windows\Fonts\Tunga.ttf",
             r"C:\Windows\Fonts\ARIALUNI.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansKannada-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansTamil-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSansTelugu-Regular.ttf",
-        ]
+        ])
+        candidate_paths.extend(sorted(glob.glob("/usr/share/fonts/**/*Kannada*.tt*", recursive=True)))
+    elif lang_lower == "tamil":
+        candidate_paths.extend([
+            r"C:\Windows\Fonts\Nirmala.ttc",
+            r"C:\Windows\Fonts\Latha.ttf",
+            r"C:\Windows\Fonts\ARIALUNI.ttf",
+        ])
+        candidate_paths.extend(sorted(glob.glob("/usr/share/fonts/**/*Tamil*.tt*", recursive=True)))
+    elif lang_lower == "telugu":
+        candidate_paths.extend([
+            r"C:\Windows\Fonts\Nirmala.ttc",
+            r"C:\Windows\Fonts\Gautami.ttf",
+            r"C:\Windows\Fonts\ARIALUNI.ttf",
+        ])
+        candidate_paths.extend(sorted(glob.glob("/usr/share/fonts/**/*Telugu*.tt*", recursive=True)))
     elif lang_lower == "arabic":
-        candidate_paths = [
+        candidate_paths.extend([
             r"C:\Windows\Fonts\tahoma.ttf",
             r"C:\Windows\Fonts\arial.ttf",
             r"C:\Windows\Fonts\segoeui.ttf",
-            "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
-        ]
-    else:  # german / latin
-        candidate_paths = [
+        ])
+        candidate_paths.extend(sorted(glob.glob("/usr/share/fonts/**/*Arabic*.tt*", recursive=True)))
+    else:  # german / latin / english
+        candidate_paths.extend([
             r"C:\Windows\Fonts\segoepr.ttf",   # Segoe Print (cursive style)
             r"C:\Windows\Fonts\segoesc.ttf",   # Segoe Script
             r"C:\Windows\Fonts\arial.ttf",
             r"C:\Windows\Fonts\times.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
-        ]
+        ])
+        candidate_paths.extend(sorted(glob.glob("/usr/share/fonts/**/NotoSerif*.tt*", recursive=True)))
+        candidate_paths.extend(sorted(glob.glob("/usr/share/fonts/**/NotoSans-Regular*.tt*", recursive=True)))
+        candidate_paths.extend(sorted(glob.glob("/usr/share/fonts/**/DejaVuSans*.tt*", recursive=True)))
 
     fonts: List[ImageFont.ImageFont] = []
+    seen = set()
     for cp in candidate_paths:
-        if os.path.exists(cp):
+        if cp not in seen and os.path.exists(cp):
+            seen.add(cp)
             try:
                 fonts.append(ImageFont.truetype(cp, size))
             except Exception:

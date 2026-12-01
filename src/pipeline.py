@@ -485,17 +485,27 @@ def process_image(
     mode = "indic" if script_lower in ("kannada", "tamil", "telugu") else ("arabic" if script_lower == "arabic" else "german")
 
     if mode == "indic":
-        if _CACHED_INDIC_ENGINE is None:
-            _CACHED_INDIC_ENGINE = IndicCRNNEngine()
-        engine = _CACHED_INDIC_ENGINE
-        if engine.is_available:
+        if "indic" not in _CACHED_CRNN_ENGINES:
+            _CACHED_CRNN_ENGINES["indic"] = CRNNRecognizer(mode="indic")
+        crnn_indic = _CACHED_CRNN_ENGINES["indic"]
+        if os.path.exists(crnn_indic.checkpoint_path):
             for crop in line_crops:
-                res = engine.recognize(crop)
+                res = crnn_indic.recognize(crop)
                 if res.text.strip():
                     trained_lines.append(res.text.strip())
                 confs.append(float(res.confidence))
         else:
-            flags.append("indic_crnn_checkpoint_missing")
+            if _CACHED_INDIC_ENGINE is None:
+                _CACHED_INDIC_ENGINE = IndicCRNNEngine()
+            engine = _CACHED_INDIC_ENGINE
+            if engine.is_available:
+                for crop in line_crops:
+                    res = engine.recognize(crop)
+                    if res.text.strip():
+                        trained_lines.append(res.text.strip())
+                    confs.append(float(res.confidence))
+            else:
+                flags.append("indic_crnn_checkpoint_missing")
     else:
         if mode not in _CACHED_CRNN_ENGINES:
             _CACHED_CRNN_ENGINES[mode] = CRNNRecognizer(mode=mode)

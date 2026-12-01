@@ -39,3 +39,7 @@ debug/
 data/tessdata/
 *.traineddata
 
+# Colab training zip bundle
+colab_bundle.zip
+
+
