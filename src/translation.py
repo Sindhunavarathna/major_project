@@ -654,6 +654,35 @@ def translate_text(
         except Exception:
             pass  # Offline or network unreachable - continue to local models & lexicons
 
+    # Tier 2.5: Local NLLB-200 Neural Translation (covers Kannada, Tamil, Telugu, German, Arabic offline!)
+    nllb_supported = {"kn", "kan", "kannada", "ta", "tam", "tamil", "te", "tel", "telugu", "de", "german", "deutsch", "ar", "arabic"}
+    if src_clean in nllb_supported and tgt_clean in ("en", "english", "kn", "ta", "te", "de", "ar"):
+        try:
+            from src.translator import get_nllb_translator
+            nllb = get_nllb_translator()
+            if nllb._ensure_model_loaded():
+                # Translate line-by-line / paragraph-by-paragraph to preserve manuscript layout and context
+                out_lines = []
+                for line in mt_clean_input.split("\n"):
+                    stripped_line = line.strip()
+                    if not stripped_line:
+                        out_lines.append("")
+                        continue
+                    res_nllb = nllb.translate(stripped_line, src_lang=src_clean, tgt_lang=tgt_clean)
+                    out_lines.append(res_nllb.get("translated_text", stripped_line))
+                combined_nllb = "\n".join(out_lines).strip()
+                if combined_nllb:
+                    return TranslationResult(
+                        source_text=clean_text,
+                        translated_text=combined_nllb,
+                        src_lang=src_lang,
+                        tgt_lang=tgt_lang,
+                        model_name="Meta NLLB-200 Distilled 600M (Local Offline)",
+                        details={"engine": "nllb_200_local"},
+                    )
+        except Exception as e:
+            LOGGER.warning("Local NLLB-200 execution skipped: %s", e)
+
     # Tier 3: Halegannada (Old Kannada) & Classical Sanskrit Offline Lexicons
     if src_clean in ("kn", "kan", "kannada", "halegannada"):
         canonical_kn = resolve_classical_kannada_phrases(clean_text)

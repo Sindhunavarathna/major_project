@@ -87,15 +87,17 @@ class ManuscriptTranslator:
         if self._backend_ready:
             return True
         try:
-            from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
-            # Check local files first or only load if explicitly desired
-            self._tokenizer = AutoTokenizer.from_pretrained(self.model_name, local_files_only=True)
-            self._model = AutoModelForSeq2SeqLM.from_pretrained(self.model_name, local_files_only=True).to(self.device)
-            self._backend_ready = True
-            LOGGER.info("NLLB model loaded from local cache.")
-            return True
+            from src.translator import get_nllb_translator
+            nllb = get_nllb_translator()
+            ready = nllb._ensure_model_loaded()
+            if ready:
+                self._tokenizer = nllb._tokenizer
+                self._model = nllb._model
+                self._backend_ready = True
+                return True
+            self._backend_ready = False
+            return False
         except Exception:
-            # Local weights not found; we can try online or fallback to legacy translator
             LOGGER.info("NLLB local weights not found. Falling back to mBART/dictionary translation backend.")
             self._backend_ready = False
             return False
@@ -111,13 +113,15 @@ class ManuscriptTranslator:
             tgt_nllb = NLLB_CODES.get(tgt_lang.lower(), "eng_Latn")
             try:
                 import torch
-                inputs = self._tokenizer(text, return_tensors="pt").to(self.device)
-                forced_bos_token_id = self._tokenizer.lang_code_to_id[tgt_nllb]
+                self._tokenizer.src_lang = src_nllb
+                inputs = self._tokenizer(text, return_tensors="pt", truncation=True, max_length=512).to(self.device)
+                forced_bos_token_id = self._tokenizer.convert_tokens_to_ids(tgt_nllb)
                 with torch.no_grad():
                     generated_tokens = self._model.generate(
                         **inputs,
                         forced_bos_token_id=forced_bos_token_id,
-                        max_length=128,
+                        max_new_tokens=256,
+                        num_beams=1,
                     )
                 return self._tokenizer.batch_decode(generated_tokens, skip_special_tokens=True)[0].strip()
             except Exception as e:

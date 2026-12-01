@@ -370,6 +370,14 @@ class ManuscriptPipeline:
 
 DEFAULT_PIPELINE = ManuscriptPipeline()
 
+# Lazy singletons for process_image() to avoid reloading weights per call
+_CACHED_SCRIPT_CLASSIFIER: Optional[Any] = None
+_CACHED_INDIC_ENGINE: Optional[Any] = None
+_CACHED_CRNN_ENGINES: Dict[str, Any] = {}
+_CACHED_TESS_ENGINE: Optional[Any] = None
+_CACHED_OCR_ROUTER: Optional[Any] = None
+_CACHED_TRANSLATOR: Optional[Any] = None
+
 
 def process_image_pipeline(
     image_input: Union[str, Path, bytes, np.ndarray],
@@ -428,11 +436,12 @@ def process_image(
     from src.ocr.indic_crnn_engine import IndicCRNNEngine
     from src.recognizer.infer import CRNNRecognizer
     from src.ocr.tesseract_engine import TesseractEngine
-    from src.ocr.easyocr_engine import EasyOCREngine
     from src.postprocess.line_cleanup import clean_text_whitespace_and_punct
     from src.postprocess.lexicon_correction import LexiconCorrector
-    from src.postprocess.langid_fusion import LanguageIDFuser
+    from src.postprocess.langid_fusion import LanguageIDFuser, count_unicode_blocks
     from src.translate.engine import ManuscriptTranslator
+
+    global _CACHED_SCRIPT_CLASSIFIER, _CACHED_INDIC_ENGINE, _CACHED_TESS_ENGINE, _CACHED_OCR_ROUTER, _CACHED_TRANSLATOR
 
     flags: List[str] = []
 
@@ -449,13 +458,15 @@ def process_image(
     denoised = denoise_image(gray, method="bilateral", strength=8)
     enhanced = enhance_contrast_mild(denoised)
 
-    # Script Classifier (5-class: Kannada, Tamil, Telugu, Arabic, Latin/German)
-    classifier = ScriptClassifier()
-    script_pred = classifier.predict(enhanced)
+    # Script Classifier (use deskewed grayscale before CLAHE contrast stretch)
+    if _CACHED_SCRIPT_CLASSIFIER is None:
+        _CACHED_SCRIPT_CLASSIFIER = ScriptClassifier()
+    script_pred = _CACHED_SCRIPT_CLASSIFIER.predict(gray)
     raw_script = script_pred.script
     flags.append(f"visual_script_{raw_script}")
 
     # 2. Run trained recognizer for that script
+    import os
     script_lower = raw_script.lower()
     trained_lines: List[str] = []
     confs: List[float] = []
@@ -467,22 +478,32 @@ def process_image(
     mode = "indic" if script_lower in ("kannada", "tamil", "telugu") else ("arabic" if script_lower == "arabic" else "german")
 
     if mode == "indic":
-        engine = IndicCRNNEngine()
-        for crop in line_crops:
-            res = engine.recognize(crop)
-            if res.text.strip():
-                trained_lines.append(res.text.strip())
-            confs.append(float(res.confidence))
+        if _CACHED_INDIC_ENGINE is None:
+            _CACHED_INDIC_ENGINE = IndicCRNNEngine()
+        engine = _CACHED_INDIC_ENGINE
+        if engine.is_available:
+            for crop in line_crops:
+                res = engine.recognize(crop)
+                if res.text.strip():
+                    trained_lines.append(res.text.strip())
+                confs.append(float(res.confidence))
+        else:
+            flags.append("indic_crnn_checkpoint_missing")
     else:
-        engine = CRNNRecognizer(mode=mode)
-        for crop in line_crops:
-            res = engine.recognize(crop)
-            if res.text.strip():
-                trained_lines.append(res.text.strip())
-            confs.append(float(res.confidence))
+        if mode not in _CACHED_CRNN_ENGINES:
+            _CACHED_CRNN_ENGINES[mode] = CRNNRecognizer(mode=mode)
+        engine = _CACHED_CRNN_ENGINES[mode]
+        if os.path.exists(engine.checkpoint_path):
+            for crop in line_crops:
+                res = engine.recognize(crop)
+                if res.text.strip():
+                    trained_lines.append(res.text.strip())
+                confs.append(float(res.confidence))
+        else:
+            flags.append(f"{mode}_crnn_checkpoint_missing")
 
     trained_text = "\n".join(trained_lines).strip()
-    mean_conf = float(np.mean(confs)) if confs else 0.0
+    mean_conf = float(np.mean(confs)) if (confs and trained_text) else 0.0
 
     # 3. Confidence threshold check and fallback OCR
     engine_used = f"Trained CRNN ({mode})"
@@ -501,7 +522,9 @@ def process_image(
             "devanagari": "hin",
         }
         tess_lang = tess_map.get(script_lower, "kan")
-        tess_engine = TesseractEngine()
+        if _CACHED_TESS_ENGINE is None:
+            _CACHED_TESS_ENGINE = TesseractEngine()
+        tess_engine = _CACHED_TESS_ENGINE
 
         tess_input = enhanced
         if tess_input.shape[0] < 60:
@@ -513,22 +536,23 @@ def process_image(
 
         tess_res = tess_engine.recognize(tess_input, lang=tess_lang, psm=psm_val)
 
-        # Secondary check with EasyOCR if Tesseract output is empty
-        easy_res = None
-        if not tess_res.text.strip():
+        # Secondary multi-script fallback via OCRRouter when Tesseract misses lines or has <0.75 confidence
+        router_res = None
+        if not tess_res.text.strip() or tess_res.confidence < 0.75 or (enhanced.shape[0] > 80 and "\n" not in tess_res.text.strip()):
             try:
-                easy_engine = EasyOCREngine()
-                easy_res = easy_engine.recognize(enhanced, lang_hint=tess_lang)
+                if _CACHED_OCR_ROUTER is None:
+                    _CACHED_OCR_ROUTER = OCRRouter()
+                router_res = _CACHED_OCR_ROUTER.recognize(enhanced, mode="Auto", original_image=img)
             except Exception:
-                easy_res = None
+                router_res = None
 
         candidates = []
         if trained_text:
             candidates.append((mean_conf, trained_text, f"Trained CRNN ({mode})"))
         if tess_res.text.strip():
             candidates.append((tess_res.confidence, tess_res.text.strip(), f"Tesseract Fallback ({tess_lang})"))
-        if easy_res and easy_res.text.strip():
-            candidates.append((easy_res.confidence, easy_res.text.strip(), f"EasyOCR Fallback ({tess_lang})"))
+        if router_res and router_res.text.strip():
+            candidates.append((router_res.confidence, router_res.text.strip(), f"Fallback {router_res.engine}"))
 
         if candidates:
             best_c, best_t, best_e = max(candidates, key=lambda x: x[0])
@@ -543,16 +567,32 @@ def process_image(
     # 4. Post-processing & Translation
     cleaned_text = clean_text_whitespace_and_punct(final_text)
 
-    # Lexicon correction
-    corrector = LexiconCorrector(language=script_lower)
-    corrected_text, n_corr = corrector.correct_text(cleaned_text)
-    if n_corr > 0:
-        flags.append(f"lexicon_corrected_{n_corr}_tokens")
+    # Determine Unicode-verified script prior to lexicon correction
+    u_counts = count_unicode_blocks(cleaned_text)
+    verified_script = script_lower
+    if u_counts.get("kannada", 0) > 0 and u_counts["kannada"] >= max(u_counts.get("tamil", 0), u_counts.get("telugu", 0)):
+        verified_script = "kannada"
+    elif u_counts.get("tamil", 0) > 0 and u_counts["tamil"] > u_counts.get("kannada", 0):
+        verified_script = "tamil"
+    elif u_counts.get("telugu", 0) > 0 and u_counts["telugu"] > u_counts.get("kannada", 0):
+        verified_script = "telugu"
+    elif u_counts.get("arabic", 0) > 0:
+        verified_script = "arabic"
+    elif u_counts.get("latin", 0) > 0:
+        verified_script = "german"
+
+    # Conservative lexicon correction only when OCR confidence < 0.80 so valid inflections stay intact
+    corrected_text = cleaned_text
+    if final_conf < 0.80:
+        corrector = LexiconCorrector(language=verified_script)
+        corrected_text, n_corr = corrector.correct_text(cleaned_text, max_distance=1)
+        if n_corr > 0:
+            flags.append(f"lexicon_corrected_{n_corr}_tokens")
 
     # LangID fusion (fuses visual classifier, Unicode code points, lexicon hit-rate)
     fuser = LanguageIDFuser()
     fusion = fuser.fuse(
-        visual_script=raw_script,
+        visual_script=verified_script.capitalize() if verified_script != script_lower else raw_script,
         visual_confidence=float(script_pred.confidence),
         recognized_text=corrected_text,
     )
@@ -561,8 +601,9 @@ def process_image(
         flags.append(fusion.dialect_note)
 
     # Translate with NLLB-200 sentence-by-sentence with masking and drift check
-    translator = ManuscriptTranslator()
-    doc_report = translator.translate_document(
+    if _CACHED_TRANSLATOR is None:
+        _CACHED_TRANSLATOR = ManuscriptTranslator()
+    doc_report = _CACHED_TRANSLATOR.translate_document(
         text=corrected_text,
         source_language=final_language,
         drift_check=True,
