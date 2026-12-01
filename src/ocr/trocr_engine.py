@@ -79,6 +79,8 @@ class TrOCREngine(BaseOCREngine):
                 )
         elif clean_key in ("latin_printed", "english_printed"):
             target_path = CONFIG.trocr.latin_printed
+        elif clean_key in ("german_handwritten", "german"):
+            target_path = "fhswf/TrOCR_german_handwritten"
         else:
             # Default to Latin handwritten
             target_path = CONFIG.trocr.latin_handwritten

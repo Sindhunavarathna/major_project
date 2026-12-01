@@ -92,6 +92,73 @@ class OCRRouter:
             self._trocr = TrOCREngine()
         return self._trocr
 
+    def auto_orient_sideways(
+        self,
+        image: np.ndarray,
+        source_image: Optional[np.ndarray] = None,
+        lang_hint: Optional[str] = None,
+    ) -> Tuple[np.ndarray, np.ndarray, int]:
+        """Auto-correct 90/270 sideways manuscript photos when vertical text dominates.
+
+        Returns:
+            (oriented_image, oriented_source_image, rotated_degrees) where rotated_degrees in {0, 90, 270}.
+        """
+        src = source_image if source_image is not None else image
+        try:
+            from src.preprocessing import is_sideways_text_orientation, deskew_image
+            if not is_sideways_text_orientation(image):
+                return image, src, 0
+
+            rot270_img = cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            rot90_img = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+
+            def _score_rot(cand_img: np.ndarray) -> float:
+                from src.postprocess.lexicon_correction import LexiconCorrector
+                from src.postprocess.langid_fusion import compute_lexicon_hit_rate
+                probe_map = {
+                    "te": "telugu",
+                    "kn": "kannada",
+                    "ta": "tamil",
+                    "de": "german",
+                    "en": "english",
+                    "ar": "arabic",
+                }
+                probe_langs = [lang_hint] if (lang_hint and lang_hint in probe_map) else ["te", "kn", "de", "en", "ar", "ta"]
+                best_s = 0.0
+                for pl in probe_langs:
+                    try:
+                        p_res = self.easyocr.recognize(cand_img, lang=pl, canvas_size=640, batch_size=8)
+                        txt = (p_res.text or "").strip()
+                        if not txt:
+                            continue
+                        non_ws = [c for c in txt if not c.isspace()]
+                        letters = [c for c in non_ws if c.isalpha()]
+                        ratio = len(letters) / float(max(1, len(non_ws)))
+                        lang_name = probe_map.get(pl, "kannada")
+                        lex_rate = compute_lexicon_hit_rate(txt, lang_name)
+                        _, n_fix = LexiconCorrector(lang_name).correct_text(txt, max_distance=1)
+                        words = max(1, len(txt.split()))
+                        lex_bonus = 1.0 + 3.0 * lex_rate + min(1.5, n_fix / float(words))
+                        s = len(letters) * (float(p_res.confidence or 0.05) ** 1.3) * (ratio ** 1.5) * lex_bonus
+                        if s > best_s:
+                            best_s = s
+                    except Exception:
+                        pass
+                return best_s
+
+            s270 = _score_rot(rot270_img)
+            s90 = _score_rot(rot90_img)
+            if max(s270, s90) > 0:
+                deg = 270 if s270 >= s90 else 90
+                rot_code = cv2.ROTATE_90_COUNTERCLOCKWISE if deg == 270 else cv2.ROTATE_90_CLOCKWISE
+                out_img, _ = deskew_image(cv2.rotate(image, rot_code))
+                out_src, _ = deskew_image(cv2.rotate(src, rot_code))
+                LOGGER.info("Auto-rotated sideways manuscript %d degrees upright (s270=%.2f, s90=%.2f).", deg, s270, s90)
+                return out_img, out_src, deg
+        except Exception as rot_err:
+            LOGGER.debug("Sideways orientation check skipped: %s", rot_err)
+        return image, src, 0
+
     def recognize(
         self,
         image: np.ndarray,
@@ -116,52 +183,9 @@ class OCRRouter:
         """
         source_image = original_image if original_image is not None else image
         clean_mode = mode.strip()
-        auto_rotated_deg = 0
-
-        # Auto-correct 90/270 sideways photos when vertical text orientation strongly dominates
-        try:
-            from src.preprocessing import is_sideways_text_orientation
-            if is_sideways_text_orientation(image):
-                rot270_img = cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
-                rot90_img = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
-
-                def _score_rot(cand_img: np.ndarray) -> float:
-                    probe_langs = [lang_hint] if lang_hint else ["kn", "de", "ar", "ta", "te"]
-                    best_s = 0.0
-                    for pl in probe_langs:
-                        try:
-                            p_res = self.easyocr.recognize(cand_img, lang=pl, canvas_size=384, batch_size=8)
-                            txt = (p_res.text or "").strip()
-                            if not txt:
-                                continue
-                            non_ws = [c for c in txt if not c.isspace()]
-                            letters = [c for c in non_ws if c.isalpha()]
-                            ratio = len(letters) / float(max(1, len(non_ws)))
-                            s = len(letters) * (float(p_res.confidence or 0.05) ** 1.2) * (ratio ** 1.5)
-                            if s > best_s:
-                                best_s = s
-                        except Exception:
-                            pass
-                    return best_s
-
-                s270 = _score_rot(rot270_img)
-                s90 = _score_rot(rot90_img)
-                if max(s270, s90) > 0:
-                    if s270 >= s90:
-                        image = cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
-                        source_image = cv2.rotate(source_image, cv2.ROTATE_90_COUNTERCLOCKWISE)
-                        auto_rotated_deg = 270
-                    else:
-                        image = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
-                        source_image = cv2.rotate(source_image, cv2.ROTATE_90_CLOCKWISE)
-                        auto_rotated_deg = 90
-                    from src.preprocessing import deskew_image
-                    image, _ = deskew_image(image)
-                    source_image, _ = deskew_image(source_image)
-                    line_regions = None  # Recompute line regions for rotated image
-                    LOGGER.info("Auto-rotated sideways manuscript %d degrees upright (s270=%.2f, s90=%.2f).", auto_rotated_deg, s270, s90)
-        except Exception as rot_err:
-            LOGGER.debug("Sideways orientation check skipped: %s", rot_err)
+        image, source_image, auto_rotated_deg = self.auto_orient_sideways(image, source_image, lang_hint=lang_hint)
+        if auto_rotated_deg:
+            line_regions = None
 
         # Step 1: Lazy line detector (only executed when TrOCR requires line crops)
         def _ensure_line_regions() -> List[TextLineRegion]:
@@ -364,6 +388,32 @@ class OCRRouter:
                     else:
                         display_script = "English"
 
+                # For cursive Latin/German/English handwriting where printed EasyOCR has symbols or <0.85 conf,
+                # evaluate cached handwritten TrOCR on EasyOCR's merged line boxes.
+                has_sym_noise = any(ch in (full_res.text or "") for ch in "+{<~=&^|")
+                if (float(full_res.confidence or 0.0) < 0.85 or has_sym_noise) and full_res.raw_details.get("boxes"):
+                    try:
+                        regions = self.easyocr.detect_and_merge_lines(
+                            source_image,
+                            original_image=source_image,
+                            lang="de",
+                            padding_px=8,
+                        )
+                        if regions:
+                            t_key = "german_handwritten" if display_script == "German" else "latin_handwritten"
+                            t_res = self.trocr.recognize_lines([lr.crop for lr in regions], model_key=t_key)
+                            t_txt = (t_res.text or "").strip()
+                            e_txt = (full_res.text or "").strip()
+                            if t_txt:
+                                def _clean_ratio(s: str) -> float:
+                                    ns = [c for c in s if not c.isspace()]
+                                    return sum(1 for c in ns if c.isalpha() or c in ".,!?'-") / float(max(1, len(ns)))
+                                if _clean_ratio(t_txt) >= _clean_ratio(e_txt) and (t_res.confidence >= float(full_res.confidence or 0.0) - 0.15 or has_sym_noise):
+                                    t_res.raw_details["boxes"] = full_res.raw_details.get("boxes", [])
+                                    full_res = t_res
+                    except Exception as tr_err:
+                        LOGGER.debug("Latin handwritten TrOCR refinement skipped: %s", tr_err)
+
             output_text = full_res.text
             # Unicode block verification: ground truth characters in output_text take precedence over noisy probe
             actual_counts = count_unicode_blocks(output_text or "")
@@ -376,7 +426,8 @@ class OCRRouter:
             elif actual_counts.get("arabic", 0) > 0:
                 display_script = "Arabic"
 
-            engine_name = f"EasyOCR ({display_script})" if display_script != "Devanagari" else "EasyOCR (Devanagari/Sanskrit)"
+            base_eng_name = "TrOCR" if getattr(full_res, "engine", "") == "TrOCR" else "EasyOCR"
+            engine_name = f"{base_eng_name} ({display_script})" if display_script != "Devanagari" else f"{base_eng_name} (Devanagari/Sanskrit)"
             raw_meta = {
                 "script": display_script,
                 "boxes": full_res.raw_details.get("boxes", []),

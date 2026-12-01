@@ -431,7 +431,6 @@ def process_image(
         deskew_image,
         segment_lines_morphological,
         enhance_contrast_mild,
-        is_sideways_text_orientation,
     )
     from src.script_classifier import ScriptClassifier
     from src.ocr.indic_crnn_engine import IndicCRNNEngine
@@ -452,39 +451,11 @@ def process_image(
         raise ValueError(f"Could not load image from input: {path}")
 
     # Correct 90/270 sideways orientation before deskew and line segmentation
-    if is_sideways_text_orientation(img):
-        if _CACHED_OCR_ROUTER is None:
-            _CACHED_OCR_ROUTER = OCRRouter()
-        rot270 = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
-        rot90 = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
-
-        def _quick_score(cand_img: np.ndarray) -> float:
-            best_s = 0.0
-            for pl in ("kn", "de", "ar", "ta", "te"):
-                try:
-                    p_res = _CACHED_OCR_ROUTER.easyocr.recognize(cand_img, lang=pl, canvas_size=384, batch_size=8)
-                    txt = (p_res.text or "").strip()
-                    if not txt:
-                        continue
-                    non_ws = [c for c in txt if not c.isspace()]
-                    letters = [c for c in non_ws if c.isalpha()]
-                    ratio = len(letters) / float(max(1, len(non_ws)))
-                    s = len(letters) * (float(p_res.confidence or 0.05) ** 1.2) * (ratio ** 1.5)
-                    if s > best_s:
-                        best_s = s
-                except Exception:
-                    pass
-            return best_s
-
-        s270 = _quick_score(rot270)
-        s90 = _quick_score(rot90)
-        if max(s270, s90) > 0:
-            if s270 >= s90:
-                img = rot270
-                flags.append("auto_rotated_270_deg")
-            else:
-                img = rot90
-                flags.append("auto_rotated_90_deg")
+    if _CACHED_OCR_ROUTER is None:
+        _CACHED_OCR_ROUTER = OCRRouter()
+    img, _, side_deg = _CACHED_OCR_ROUTER.auto_orient_sideways(img)
+    if side_deg:
+        flags.append(f"auto_rotated_{side_deg}_deg")
 
     gray = to_grayscale(img)
     gray, skew_angle = deskew_image(gray)
@@ -617,9 +588,9 @@ def process_image(
     elif u_counts.get("latin", 0) > 0:
         verified_script = "german"
 
-    # Conservative lexicon correction only when OCR confidence < 0.80 so valid inflections stay intact
+    # Conservative lexicon correction when OCR confidence < 0.88 so valid inflections stay intact
     corrected_text = cleaned_text
-    if final_conf < 0.80:
+    if final_conf < 0.88:
         corrector = LexiconCorrector(language=verified_script)
         corrected_text, n_corr = corrector.correct_text(cleaned_text, max_distance=1)
         if n_corr > 0:
