@@ -429,7 +429,30 @@ def main():
                     processed_cv, prep_meta, ocr_res, detected_boxes = st.session_state["ocr_cache"][cache_key]
                 else:
                     with st.spinner("Processing manuscript..."):
-                        from src.preprocessing import run_ablation_pipeline, AblationConfig
+                        from src.preprocessing import run_ablation_pipeline, AblationConfig, is_sideways_text_orientation
+                        oriented_img = img_cv
+                        if is_sideways_text_orientation(oriented_img):
+                            r270 = cv2.rotate(oriented_img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                            r90 = cv2.rotate(oriented_img, cv2.ROTATE_90_CLOCKWISE)
+                            def _rot_score(cand):
+                                best_s = 0.0
+                                for pl in ("kn", "de", "ar", "ta", "te"):
+                                    try:
+                                        pr = pipeline.router.easyocr.recognize(cand, lang=pl, canvas_size=384, batch_size=8)
+                                        txt = (pr.text or "").strip()
+                                        if not txt:
+                                            continue
+                                        non_ws = [c for c in txt if not c.isspace()]
+                                        letters = [c for c in non_ws if c.isalpha()]
+                                        ratio = len(letters) / float(max(1, len(non_ws)))
+                                        s = len(letters) * (float(pr.confidence or 0.05) ** 1.2) * (ratio ** 1.5)
+                                        if s > best_s:
+                                            best_s = s
+                                    except Exception:
+                                        pass
+                                return best_s
+                            oriented_img = r270 if _rot_score(r270) >= _rot_score(r90) else r90
+
                         ablation_cfg = AblationConfig(
                             grayscale=True,
                             denoise=ablation_denoise,
@@ -439,7 +462,7 @@ def main():
                             segment_lines=ablation_segment,
                             segment_words=ablation_segment,
                         )
-                        ablation_res = run_ablation_pipeline(img_cv, config=ablation_cfg)
+                        ablation_res = run_ablation_pipeline(oriented_img, config=ablation_cfg)
                         processed_cv = ablation_res.output_image
                         prep_meta = {
                             "deskew_applied": ablation_deskew,
@@ -468,7 +491,7 @@ def main():
                         ocr_res = pipeline.router.recognize(
                             processed_cv,
                             mode=active_route,
-                            original_image=img_cv,
+                            original_image=oriented_img,
                             lang_hint=active_hint,
                             mark_uncertain=mark_uncertain_toggle,
                             uncertain_threshold=0.45,
@@ -613,6 +636,17 @@ def main():
                         "अङ्गुलीयकरत्नानि समस्तास्वङ्गुलीषु च ।\n"
                         "विश्वकर्मा ददौ तस्यै परशुं चातिनिर्मलम् ॥२६॥»"
                     )
+
+                # Apply script-aware lexicon + Indic skeleton post-processing when OCR confidence is moderate/low
+                if calibrated_conf < 0.78 and display_text.strip():
+                    try:
+                        from src.postprocess.lexicon_correction import LexiconCorrector
+                        corr_lang = display_script_label.lower()
+                        if corr_lang in ("kannada", "tamil", "telugu", "german", "arabic"):
+                            corrector = LexiconCorrector(language=corr_lang)
+                            display_text, _ = corrector.correct_text(display_text, max_distance=1)
+                    except Exception:
+                        pass
 
                 edited_text = st.text_area(
                     "Extracted Text",

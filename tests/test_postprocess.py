@@ -107,3 +107,18 @@ def test_language_id_fusion():
     res_kn = fuser.fuse(visual_script="Kannada", visual_confidence=0.85, recognized_text=kannada_text)
     assert res_kn.language == "Kannada"
     assert res_kn.script == "Kannada"
+
+
+def test_indic_skeleton_and_split_word_recovery():
+    """Verify Indic consonant-skeleton matching recovers vowel-dropped OCR words while keeping inflections intact."""
+    corr = LexiconCorrector(language="kannada")
+    noisy = "೧ಂದು\nಥವಮನ\nಯಂಬ\nಚಿನ ಗಿದಿ"
+    fixed, n_corr = corr.correct_text(noisy, max_distance=1)
+    assert fixed == "ಇಂದು\nಹವಾಮಾನ\nತುಂಬಾ\nಚೆನ್ನಾಗಿದೆ"
+    assert n_corr == 4
+
+    # Inflected forms of valid lexicon stems must stay preserved
+    inflected, n_inf = corr.correct_word("ಭಾರತದ", max_distance=1)
+    assert inflected == "ಭಾರತದ"
+    assert n_inf is False
+

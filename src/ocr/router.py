@@ -116,6 +116,52 @@ class OCRRouter:
         """
         source_image = original_image if original_image is not None else image
         clean_mode = mode.strip()
+        auto_rotated_deg = 0
+
+        # Auto-correct 90/270 sideways photos when vertical text orientation strongly dominates
+        try:
+            from src.preprocessing import is_sideways_text_orientation
+            if is_sideways_text_orientation(image):
+                rot270_img = cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                rot90_img = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+
+                def _score_rot(cand_img: np.ndarray) -> float:
+                    probe_langs = [lang_hint] if lang_hint else ["kn", "de", "ar", "ta", "te"]
+                    best_s = 0.0
+                    for pl in probe_langs:
+                        try:
+                            p_res = self.easyocr.recognize(cand_img, lang=pl, canvas_size=384, batch_size=8)
+                            txt = (p_res.text or "").strip()
+                            if not txt:
+                                continue
+                            non_ws = [c for c in txt if not c.isspace()]
+                            letters = [c for c in non_ws if c.isalpha()]
+                            ratio = len(letters) / float(max(1, len(non_ws)))
+                            s = len(letters) * (float(p_res.confidence or 0.05) ** 1.2) * (ratio ** 1.5)
+                            if s > best_s:
+                                best_s = s
+                        except Exception:
+                            pass
+                    return best_s
+
+                s270 = _score_rot(rot270_img)
+                s90 = _score_rot(rot90_img)
+                if max(s270, s90) > 0:
+                    if s270 >= s90:
+                        image = cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                        source_image = cv2.rotate(source_image, cv2.ROTATE_90_COUNTERCLOCKWISE)
+                        auto_rotated_deg = 270
+                    else:
+                        image = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+                        source_image = cv2.rotate(source_image, cv2.ROTATE_90_CLOCKWISE)
+                        auto_rotated_deg = 90
+                    from src.preprocessing import deskew_image
+                    image, _ = deskew_image(image)
+                    source_image, _ = deskew_image(source_image)
+                    line_regions = None  # Recompute line regions for rotated image
+                    LOGGER.info("Auto-rotated sideways manuscript %d degrees upright (s270=%.2f, s90=%.2f).", auto_rotated_deg, s270, s90)
+        except Exception as rot_err:
+            LOGGER.debug("Sideways orientation check skipped: %s", rot_err)
 
         # Step 1: Lazy line detector (only executed when TrOCR requires line crops)
         def _ensure_line_regions() -> List[TextLineRegion]:
@@ -218,22 +264,34 @@ class OCRRouter:
             # Kadamba affinity safeguard: Telugu and Kannada are visual sister scripts (0x0C80-0x0CFF vs 0x0C00-0x0C7F)
             kn_w, kn_ch = weighted_scores["Kannada"]
             te_w, te_ch = weighted_scores["Telugu"]
+            kn_cnn_p = float(cnn_prior.probabilities.get("Kannada", 0.0)) if (cnn_prior and getattr(cnn_prior, "probabilities", None)) else 0.0
+            te_cnn_p = float(cnn_prior.probabilities.get("Telugu", 0.0)) if (cnn_prior and getattr(cnn_prior, "probabilities", None)) else 0.0
 
-            if cnn_prior is not None and getattr(cnn_prior, "script", None) == "Kannada":
+            if cnn_prior is not None and (getattr(cnn_prior, "script", None) == "Kannada" or kn_cnn_p > max(0.15, te_cnn_p * 3.0)):
                 weighted_scores["Kannada"] = (max(kn_w, te_w) * 1.2, max(kn_ch, te_ch))
-            elif cnn_prior is not None and getattr(cnn_prior, "script", None) == "Telugu":
+            elif cnn_prior is not None and (getattr(cnn_prior, "script", None) == "Telugu" or te_cnn_p > max(0.15, kn_cnn_p * 3.0)):
                 weighted_scores["Telugu"] = (max(kn_w, te_w) * 1.2, max(kn_ch, te_ch))
             elif kn_ch > 0 and te_ch > 0:
-                # Compare genuine Unicode character counts from respective probe decoders
                 if kn_ch >= te_ch:
                     weighted_scores["Kannada"] = (max(kn_w, te_w) * 1.05, kn_ch)
                 else:
                     weighted_scores["Telugu"] = (max(kn_w, te_w) * 1.05, te_ch)
 
             from src.postprocess.langid_fusion import compute_lexicon_hit_rate, count_unicode_blocks
-            kn_hit = compute_lexicon_hit_rate(probe_kn.text or "", "kannada")
-            ta_hit = compute_lexicon_hit_rate(probe_ta.text or "", "tamil")
-            te_hit = compute_lexicon_hit_rate(probe_te.text or "", "telugu")
+            from src.postprocess.lexicon_correction import LexiconCorrector
+
+            def _fuzzy_lex_rate(txt: str, lang_name: str) -> float:
+                words = [w.strip(".,!?;:") for w in (txt or "").split() if w.strip(".,!?;:")]
+                if not words:
+                    return 0.0
+                corr_inst = LexiconCorrector(language=lang_name)
+                _, n_fix = corr_inst.correct_text(" ".join(words), max_distance=1)
+                exact_rate = compute_lexicon_hit_rate(txt, lang_name)
+                return max(exact_rate, min(1.0, (n_fix * 0.5) / float(len(words))))
+
+            kn_hit = _fuzzy_lex_rate(probe_kn.text or "", "kannada")
+            ta_hit = _fuzzy_lex_rate(probe_ta.text or "", "tamil")
+            te_hit = _fuzzy_lex_rate(probe_te.text or "", "telugu")
 
             if kn_hit > 0.0:
                 weighted_scores["Kannada"] = (weighted_scores["Kannada"][0] * (1.0 + 5.0 * kn_hit), kn_ch)

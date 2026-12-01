@@ -194,13 +194,39 @@ class EasyOCREngine(BaseOCREngine):
             mark_uncertain = kwargs.get("mark_uncertain", False)
             uncertain_threshold = float(kwargs.get("uncertain_threshold", 0.20))
 
+            # Sort detections in true reading order (top-to-bottom line bands, left-to-right or RTL)
+            parsed_items = []
+            heights = []
             for bbox, text, prob in results:
                 cleaned = str(text).strip()
                 if not cleaned:
                     continue
+                pts = np.array(bbox, dtype=np.float32)
+                y1, y2 = float(np.min(pts[:, 1])), float(np.max(pts[:, 1]))
+                x1, x2 = float(np.min(pts[:, 0])), float(np.max(pts[:, 0]))
+                heights.append(max(1.0, y2 - y1))
+                parsed_items.append(((y1 + y2) / 2.0, x1, x2, bbox, cleaned, float(prob)))
 
-                prob_val = float(prob)
+            if parsed_items:
+                med_h = float(np.median(heights)) if heights else 20.0
+                row_tol = max(10.0, 0.55 * med_h)
+                parsed_items.sort(key=lambda item: item[0])
+                line_groups: List[List[Any]] = []
+                for item in parsed_items:
+                    if not line_groups or abs(item[0] - line_groups[-1][0][0]) > row_tol:
+                        line_groups.append([item])
+                    else:
+                        line_groups[-1].append(item)
+                is_rtl_lang = (lang or "").lower() in ("ar", "arabic")
+                sorted_results = []
+                for grp in line_groups:
+                    grp.sort(key=lambda item: item[1], reverse=is_rtl_lang)
+                    for _, _, _, bbox, cleaned, prob_val in grp:
+                        sorted_results.append((bbox, cleaned, prob_val))
+            else:
+                sorted_results = []
 
+            for bbox, cleaned, prob_val in sorted_results:
                 # Filter out isolated low-confidence noise speckles, border marks, or marginal dust
                 if len(cleaned) <= 2 and (cleaned in junk_symbols or not any(c.isalnum() for c in cleaned)) and prob_val < 0.25:
                     continue

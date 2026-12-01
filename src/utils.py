@@ -65,25 +65,42 @@ def load_image(
         return image_input.copy()
 
     if isinstance(image_input, Image.Image):
-        rgb_img = image_input.convert("RGB")
+        from PIL import ImageOps
         import cv2
+        transposed = ImageOps.exif_transpose(image_input)
+        rgb_img = transposed.convert("RGB")
         return cv2.cvtColor(np.array(rgb_img), cv2.COLOR_RGB2BGR)
 
     if isinstance(image_input, bytes):
+        import io
         import cv2
-        arr = np.frombuffer(image_input, np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if img is None:
-            raise ValueError("Failed to decode image from provided byte stream.")
-        return img
+        from PIL import ImageOps
+        try:
+            with Image.open(io.BytesIO(image_input)) as pil_img:
+                transposed = ImageOps.exif_transpose(pil_img)
+                return cv2.cvtColor(np.array(transposed.convert("RGB")), cv2.COLOR_RGB2BGR)
+        except Exception:
+            arr = np.frombuffer(image_input, np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if img is None:
+                raise ValueError("Failed to decode image from provided byte stream.")
+            return img
 
     if isinstance(image_input, (str, Path)):
         import cv2
+        from PIL import ImageOps
         path_str = str(image_input)
-        img = cv2.imread(path_str, cv2.IMREAD_COLOR)
-        if img is None:
-            raise FileNotFoundError(f"Failed to read image at path: {path_str}")
-        return img
+        try:
+            with Image.open(path_str) as pil_img:
+                transposed = ImageOps.exif_transpose(pil_img)
+                return cv2.cvtColor(np.array(transposed.convert("RGB")), cv2.COLOR_RGB2BGR)
+        except FileNotFoundError:
+            raise
+        except Exception:
+            img = cv2.imread(path_str, cv2.IMREAD_COLOR)
+            if img is None:
+                raise FileNotFoundError(f"Failed to read image at path: {path_str}")
+            return img
 
     raise TypeError(f"Unsupported image input type: {type(image_input)}")
 

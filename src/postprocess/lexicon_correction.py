@@ -78,6 +78,34 @@ def grapheme_levenshtein(s1: str, s2: str, language: str) -> int:
     return previous_row[-1]
 
 
+INDIC_MATRA_SET = set(
+    [chr(c) for c in range(0x0CBE, 0x0CD7)]  # Kannada vowel signs + virama
+    + [chr(c) for c in range(0x0BBE, 0x0BD8)]  # Tamil vowel signs + virama
+    + [chr(c) for c in range(0x0C3E, 0x0C57)]  # Telugu vowel signs + virama
+    + ["\u0CCD", "\u0BCD", "\u0C4D"]
+)
+
+
+def strip_indic_matras(text: str) -> str:
+    """Return consonant-skeleton representation for Indic abugida words."""
+    norm = unicodedata.normalize("NFC", text)
+    return "".join(ch for ch in norm if ch not in INDIC_MATRA_SET)
+
+
+def _str_levenshtein(a: str, b: str) -> int:
+    if len(a) < len(b):
+        return _str_levenshtein(b, a)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a):
+        curr = [i + 1]
+        for j, cb in enumerate(b):
+            curr.append(min(prev[j + 1] + 1, curr[j] + 1, prev[j] + (ca != cb)))
+        prev = curr
+    return prev[-1]
+
+
 class LexiconCorrector:
     """Corrects OCR output words using script-aware lexicon lookups."""
 
@@ -94,14 +122,30 @@ class LexiconCorrector:
             for w in custom_words:
                 self.lexicon.add(unicodedata.normalize("NFC", w.strip()))
 
+        self._skeleton_index: Dict[str, str] = {}
+        if self.language in ("kannada", "tamil", "telugu"):
+            for w in self.lexicon:
+                sk = strip_indic_matras(w)
+                if len(sk) >= 3 and sk not in self._skeleton_index:
+                    self._skeleton_index[sk] = w
+
     def add_words(self, words: List[str]) -> None:
         for w in words:
-            self.lexicon.add(unicodedata.normalize("NFC", w.strip()))
+            nw = unicodedata.normalize("NFC", w.strip())
+            self.lexicon.add(nw)
+            if self.language in ("kannada", "tamil", "telugu"):
+                sk = strip_indic_matras(nw)
+                if len(sk) >= 3 and sk not in self._skeleton_index:
+                    self._skeleton_index[sk] = nw
 
     def correct_word(self, word: str, max_distance: int = 2) -> Tuple[str, bool]:
         """Find closest lexicon word within max_distance; returns (word, was_corrected)."""
         norm_word = unicodedata.normalize("NFC", word.strip())
         if not norm_word or norm_word in self.lexicon:
+            return norm_word, False
+
+        # Preserve legitimate inflected words (base word + short case suffix)
+        if any(norm_word.startswith(cand) and 1 <= len(norm_word) - len(cand) <= 3 for cand in self.lexicon if len(cand) >= 4):
             return norm_word, False
 
         # Short words should have stricter distance
@@ -111,7 +155,6 @@ class LexiconCorrector:
         min_dist = allowed_dist + 1
 
         for candidate in self.lexicon:
-            # Length difference heuristic filter
             if abs(len(candidate) - len(norm_word)) > allowed_dist:
                 continue
 
@@ -124,6 +167,28 @@ class LexiconCorrector:
 
         if min_dist <= allowed_dist:
             return best_match, True
+
+        # Indic consonant-skeleton fallback for OCR outputs that dropped vowel matras
+        if self.language in ("kannada", "tamil", "telugu") and self._skeleton_index:
+            w_skel = strip_indic_matras(norm_word)
+            if len(w_skel) >= 3:
+                if w_skel in self._skeleton_index:
+                    return self._skeleton_index[w_skel], True
+                best_skel_cand = None
+                best_skel_dist = 2
+                for cand_skel, cand_word in self._skeleton_index.items():
+                    if abs(len(cand_skel) - len(w_skel)) > 1:
+                        continue
+                    s_dist = _str_levenshtein(w_skel, cand_skel)
+                    if s_dist == 1:
+                        # Require >= 4 char skeleton OR exact trailing consonant/anusvara match (e.g. ಂಬ)
+                        if max(len(w_skel), len(cand_skel)) >= 4 or (len(w_skel) == 3 and w_skel[1:] == cand_skel[1:]):
+                            best_skel_cand = cand_word
+                            best_skel_dist = 1
+                            break
+                if best_skel_cand is not None and best_skel_dist <= 1:
+                    return best_skel_cand, True
+
         return norm_word, False
 
     def correct_text(self, text: str, max_distance: int = 2) -> Tuple[str, int]:
@@ -135,11 +200,28 @@ class LexiconCorrector:
         for line in lines:
             words = line.split()
             c_words = []
-            for w in words:
+            i = 0
+            while i < len(words):
+                w = words[i]
+                # Try merging adjacent split OCR fragments if neither is a known word
+                if (
+                    i + 1 < len(words)
+                    and unicodedata.normalize("NFC", w) not in self.lexicon
+                    and unicodedata.normalize("NFC", words[i + 1]) not in self.lexicon
+                ):
+                    merged = w + words[i + 1]
+                    m_corr, m_changed = self.correct_word(merged, max_distance=max_distance)
+                    if m_changed:
+                        c_words.append(m_corr)
+                        total_corrections += 1
+                        i += 2
+                        continue
+
                 c_w, changed = self.correct_word(w, max_distance=max_distance)
                 c_words.append(c_w)
                 if changed:
                     total_corrections += 1
+                i += 1
             corrected_lines.append(" ".join(c_words))
 
         return "\n".join(corrected_lines), total_corrections

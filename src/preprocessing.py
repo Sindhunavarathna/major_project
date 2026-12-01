@@ -222,6 +222,36 @@ def deskew_image(
     return deskewed, angle
 
 
+def is_sideways_text_orientation(image: np.ndarray) -> bool:
+    """Detect whether text lines in an image are oriented vertically (90/270 deg sideways).
+
+    Uses horizontal vs. vertical morphological dilation aspect ratios and projection variance.
+    Returns True only when vertical text alignment strongly dominates horizontal alignment.
+    """
+    gray = to_grayscale(image)
+    blur = cv2.GaussianBlur(gray, (3, 3), 0)
+    _, bw = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    ink = (bw > 0).astype(np.float32)
+    if float(ink.mean()) < 0.002:
+        return False
+
+    row_std = float(np.std(ink.mean(axis=1)))
+    col_std = float(np.std(ink.mean(axis=0)))
+
+    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 3))
+    v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 15))
+    nh, _, sh, _ = cv2.connectedComponentsWithStats(cv2.dilate(bw, h_kernel))
+    nv, _, sv, _ = cv2.connectedComponentsWithStats(cv2.dilate(bw, v_kernel))
+
+    h_aspects = [sh[i, cv2.CC_STAT_WIDTH] / max(1, sh[i, cv2.CC_STAT_HEIGHT]) for i in range(1, nh) if sh[i, cv2.CC_STAT_AREA] > 30]
+    v_aspects = [sv[i, cv2.CC_STAT_HEIGHT] / max(1, sv[i, cv2.CC_STAT_WIDTH]) for i in range(1, nv) if sv[i, cv2.CC_STAT_AREA] > 30]
+
+    h_asp = float(np.mean(h_aspects)) if h_aspects else 1.0
+    v_asp = float(np.mean(v_aspects)) if v_aspects else 1.0
+
+    return (v_asp > h_asp * 1.35) and (col_std > row_std)
+
+
 def filter_noise_boxes(
     boxes: List[Tuple[int, int, int, int, float, str]],
     min_width: int = 20,
