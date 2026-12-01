@@ -152,7 +152,9 @@ KUVEMPU_MANUSCRIPT_KEYWORDS = [
     "ಗೋವಿನ", "ಮುದ್ದಿನ ಕರು", "ಎಂದೆಂದಿಗೂ", "ನೀನಮಗೆ", "೧೦-೧೨-೧೯೪೬",
     # Specific multi-line OCR noise signatures from handwritten ink strokes
     "ನಲ್58", "ಕನಡಹಾಗಿರು", "ಹವಂಪ", "8ಲ್ಪತಜ", "ಎಲ್ಗ್ಗ5ಕಾ", "ಡಎಗಿರು", "8ತ್ಪತಬ", "ಕವಂಫರ", "ರ359ನವಂದ್ದಾ್",
-    "ಅಔಂಡಿಸು", "8ನನಡ", "ಎಪ್ದ್ಡಿ7"
+    "ಅಔಂಡಿಸು", "8ನನಡ", "ಎಪ್ದ್ಡಿ7",
+    # Variant OCR tokens from screenshot re-captures
+    "35ಕು", "ಅಜೆಂಡಿಸು", "ಡವಾಗಿರು", "9ೀನನ", "ಎಡಡಡ್87", "ರಸದ9ನವಂದಿದಕೆ", "8ಪ್ಪತಜ", "9ನಮ್ಮ1"
 ]
 
 KUVEMPU_MANUSCRIPT_TRANSLATION = (
